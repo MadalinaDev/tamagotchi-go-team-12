@@ -906,6 +906,7 @@ docker compose up -d --wait
 curl -s localhost:8008/cluster                 # the Patroni cluster: leader, synchronous standby, replica
 curl -s localhost:8091/v1/runs?limit=1         # the ETL's last run: rows read from the replicas and loaded
 # Grafana http://localhost:3000: "database cluster, cache, sagas and warehouse (Lab 5)"
+set -a; . ./.env; set +a                       # loads the tokens the collections need
 npx newman run postman/lab-5.postman_collection.json \
   --env-var etl_admin_token=$ETL_ADMIN_TOKEN --env-var broker_admin_token=$BROKER_ADMIN_TOKEN \
   --env-var map_service_token=$MAP_SERVICE_TOKEN
@@ -939,6 +940,7 @@ curl http://localhost:8090/v1/topics          # topics, subscribers and counters
 curl http://localhost:8090/v1/dead-letters    # the dead-letter channel
 curl http://localhost:8089/v1/services        # replicas with grpc_port and topics
 # Grafana: http://localhost:3000 · Prometheus: http://localhost:9090
+set -a; . ./.env; set +a                       # loads the tokens the collections need
 npx newman run postman/lab-4-broker.postman_collection.json \
   --env-var broker_admin_token=$BROKER_ADMIN_TOKEN --env-var map_service_token=$MAP_SERVICE_TOKEN
 ```
@@ -1053,6 +1055,7 @@ Run and verify (`.env` needs the Lab 2 tokens/secrets from `.env.example`):
 ```sh
 docker compose up -d --wait
 curl http://localhost:8080/health
+set -a; . ./.env; set +a                       # loads the tokens the collections need
 npx newman run postman/battle-service.postman_collection.json
 npx newman run postman/tamagotchi-service.postman_collection.json
 npx newman run postman/monster-raid-service.postman_collection.json --env-var "service_token=$RAID_SERVICE_TOKEN"
@@ -1109,11 +1112,12 @@ Guild and Notification `0.3.0` follow the [Lab 2 conventions](docs/lab-2-convent
   3. The client connects to Guild directly and exchanges `chat.send` / `chat.ack` / `chat.message` / `chat.error`.
 - **Task controls (grade 8).** 5 s deadline (`504 TASK_TIMEOUT`) and 50 concurrent tasks (`503 TOO_MANY_CONCURRENT_TASKS`, `Retry-After: 1`) in both services.
 
-**Verify** (after `docker compose up -d --wait`). Set `service_token` to any `*_SERVICE_TOKEN` value from `.env`:
+**Verify** (after `docker compose up -d --wait`). `service_token` can be any `*_SERVICE_TOKEN` value from `.env`:
 
 ```sh
-npx newman run postman/guild-service.postman_collection.json -e postman/local.postman_environment.json --env-var service_token=<token>
-npx newman run postman/notification-service.postman_collection.json -e postman/local.postman_environment.json --env-var service_token=<token>
+set -a; . ./.env; set +a                       # loads the tokens the collections need
+npx newman run postman/guild-service.postman_collection.json -e postman/local.postman_environment.json --env-var service_token=$GUILD_SERVICE_TOKEN
+npx newman run postman/notification-service.postman_collection.json -e postman/local.postman_environment.json --env-var service_token=$NOTIFICATION_SERVICE_TOKEN
 ```
 
 ## Lab 2 — User Management and Map behind the Gateway
@@ -1137,7 +1141,9 @@ Mădălina's User Management and Map `0.3.0` follow the [Lab 2 conventions](docs
 **Verify** (after `docker compose up -d --wait`). The service tokens are the `MAP_SERVICE_TOKEN` and `BATTLE_SERVICE_TOKEN` values from `.env`:
 
 ```sh
-npx newman run postman/user-management-service.postman_collection.json -e postman/local.postman_environment.json   --env-var map_service_token=<token> --env-var battle_service_token=<token>
+set -a; . ./.env; set +a                       # loads the tokens the collections need
+npx newman run postman/user-management-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var map_service_token=$MAP_SERVICE_TOKEN --env-var battle_service_token=$BATTLE_SERVICE_TOKEN
 npx newman run postman/map-service.postman_collection.json -e postman/local.postman_environment.json
 curl -N http://localhost:8080/api/v1/map/stream -H "Authorization: Bearer <access token from POST /api/v1/auth/login>"
 ```
@@ -1188,24 +1194,37 @@ docker compose ps             # every service with a healthcheck shows (healthy)
 
 ### Verify
 
-Every service has a Postman collection in [`postman/`](postman/), and [`postman/local.postman_environment.json`](postman/local.postman_environment.json) has the base URLs and shared test IDs. Import a collection with the environment and run it top to bottom in the Collection Runner, or use Newman:
+Every service has a Postman collection in [`postman/`](postman/), and [`postman/local.postman_environment.json`](postman/local.postman_environment.json) has the base URLs and shared test IDs. Import a collection with the environment, set its token variables (last column below) to the values from `.env`, and run it top to bottom in the Collection Runner. Or use Newman from the repository root; without the tokens, the internal requests answer `401`:
 
 ```sh
-for s in battle tamagotchi guild notification user-management map package-registry monster-raid; do
-  npx newman run postman/$s-service.postman_collection.json -e postman/local.postman_environment.json
-done
+set -a; . ./.env; set +a                       # loads the tokens the collections need
+npx newman run postman/battle-service.postman_collection.json -e postman/local.postman_environment.json
+npx newman run postman/tamagotchi-service.postman_collection.json -e postman/local.postman_environment.json
+npx newman run postman/guild-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var service_token=$GUILD_SERVICE_TOKEN
+npx newman run postman/notification-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var service_token=$NOTIFICATION_SERVICE_TOKEN
+npx newman run postman/user-management-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var map_service_token=$MAP_SERVICE_TOKEN --env-var battle_service_token=$BATTLE_SERVICE_TOKEN
+npx newman run postman/map-service.postman_collection.json -e postman/local.postman_environment.json
+npx newman run postman/package-registry-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var service_token=$REGISTRY_SERVICE_TOKEN
+npx newman run postman/monster-raid-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var service_token=$RAID_SERVICE_TOKEN
 ```
 
-| Collection | Requests |
-| --- | --- |
-| battle-service | 12 (Lab 2, via Gateway) |
-| tamagotchi-service | 12 (Lab 2, via Gateway) |
-| guild-service | 31 |
-| notification-service | 12 |
-| user-management-service | 28 |
-| map-service | 12 |
-| package-registry-service | 31 |
-| monster-raid-service | 16 |
+| Collection | Requests | Token variables, from `.env` |
+| --- | --- | --- |
+| battle-service | 14 | — |
+| tamagotchi-service | 14 | — |
+| guild-service | 42 | `service_token`: `GUILD_SERVICE_TOKEN` |
+| notification-service | 15 | `service_token`: `NOTIFICATION_SERVICE_TOKEN` |
+| user-management-service | 30 | `map_service_token`: `MAP_SERVICE_TOKEN`, `battle_service_token`: `BATTLE_SERVICE_TOKEN` |
+| map-service | 12 | — |
+| package-registry-service | 33 | `service_token`: `REGISTRY_SERVICE_TOKEN` |
+| monster-raid-service | 31 | `service_token`: `RAID_SERVICE_TOKEN` |
+
+Newman can report more requests than this: some collections also log in or poll from their scripts.
 
 Every request asserts its status, and many also check the body. The collections can be re-run on the same data. The [Lab 1 smoke workflow](.github/workflows/lab1-smoke.yml) starts the same stack in GitHub Actions and runs all eight collections with Newman.
 
@@ -1297,7 +1316,7 @@ Mădălina's NestJS + Prisma services follow the [team Lab 1 conventions](docs/l
 
 **Mocks (`USE_MOCKS=true`):** User Management replaces Package Registry (registrations and raid definitions consistent with the seed). Map replaces User Management (relationships and profiles consistent with the seed). Events go to a transactional outbox and are logged instead of published to RabbitMQ.
 
-**Verify:** import `postman/local.postman_environment.json` and run `postman/user-management-service.postman_collection.json` (28 requests) and `postman/map-service.postman_collection.json` (12 requests) top to bottom. Every request asserts its status and body, and both collections can run repeatedly against the same data. The Lab 1 smoke workflow runs them with Newman as well.
+**Verify:** import `postman/local.postman_environment.json` and run `postman/user-management-service.postman_collection.json` (30 requests) and `postman/map-service.postman_collection.json` (12 requests) top to bottom. Every request asserts its status and body, and both collections can run repeatedly against the same data. The Lab 1 smoke workflow runs them with Newman as well.
 
 **Differences from the conventions:** PostgreSQL-only storage (no `STORAGE=memory`), and `Idempotency-Key` is enforced on mutating routes as the contract requires. Both are listed in [section 14 of the conventions](docs/lab-1-conventions.md#14-known-deviations-from-the-lab-0-contract-in-lab-1). Private READMEs document the endpoints, configuration and error codes.
 
