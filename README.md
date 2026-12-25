@@ -665,7 +665,7 @@ Lab 5 adds the data layer. The team contract is [docs/lab-5-conventions.md](docs
 
 - **The database cluster:**
   - `etcd`;
-  - `pg-1`, `pg-2`, `pg-3` (`madalina060504/tamagotchi-postgres-ha:0.6.0`);
+  - `pg-1`, `pg-2`, `pg-3` (`madalina060504/tamagotchi-postgres-ha:0.6.1`, multi-arch);
   - the router `postgres` (HAProxy: 5432 leader, 5433 replicas, 7000 stats, 8008 Patroni API).
 - **The cache:** `cache-1`, `cache-2`, `cache-3` (Redis 7.4).
 - **The warehouse:** `warehouse` (Postgres 16, port 5434).
@@ -683,7 +683,7 @@ Lab 5 adds the data layer. The team contract is [docs/lab-5-conventions.md](docs
 | User Management | Mădălina | [`madalina060504/tamagotchi-user-management-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service) | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) |
 | Map | Mădălina | [`madalina060504/tamagotchi-map-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
 | ETL service | Mădălina | [`madalina060504/tamagotchi-etl-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-etl-service) | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) |
-| Database nodes `pg-1..3` (Postgres + PostGIS + Patroni) | Mădălina | [`madalina060504/tamagotchi-postgres-ha:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-postgres-ha) | this repository, [db/ha](db/ha) |
+| Database nodes `pg-1..3` (Postgres + PostGIS + Patroni) | Mădălina | [`madalina060504/tamagotchi-postgres-ha:0.6.1`](https://hub.docker.com/r/madalina060504/tamagotchi-postgres-ha) | this repository, [db/ha](db/ha) |
 | Battle | Sava | [`ekkusuu/tamagotchi-battle-service:0.6.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
 | Tamagotchi | Sava | [`ekkusuu/tamagotchi-tamagotchi-service:0.6.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-tamagotchi-service) | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) |
 | Guild | Vica | [`nikvnln/tamagotchi-guild-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service) | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
@@ -1168,7 +1168,7 @@ The database is the public image [`postgis/postgis:16-3.4`](https://hub.docker.c
 - **Docker:** Docker Desktop (macOS, or Windows with WSL 2) or Docker Engine with the Compose v2 plugin (`docker compose version`). Nothing else is needed: no Go, Node.js or database install, and no access to the private repositories.
 - **Free ports:** 5432 (Postgres, configurable with `POSTGRES_HOST_PORT` in `.env`) and 8081–8088.
 - **Resources:** about 2 GB of memory and about 4 GB of disk space for Docker. The four NestJS images and `postgis/postgis` are about 0.5–0.85 GB each. Internet access is needed for the first `docker compose up`.
-- **Apple Silicon:** Vica's images are multi-arch. The other six images and `postgis/postgis` are published for amd64 only. Compose pins them to `platform: linux/amd64`, and Docker Desktop runs them through emulation (Rosetta). This is slower to start but needs no action.
+- **Apple Silicon:** Vica's images (Guild, Notification) and the database image `tamagotchi-postgres-ha` (from `0.6.1`) are multi-arch and run natively. The other ten custom images are published for amd64 only. Compose pins them to `platform: linux/amd64`, and Docker Desktop runs them through emulation (Rosetta). This is slower to start but needs no action.
 - **Passwords:** `.env` holds nine passwords (Postgres superuser plus one per service). Use letters, digits and underscores only, because they are put into SQL and connection URLs unencoded. `.env` is git-ignored; only `.env.example` with placeholders is committed.
 
 ### Run
