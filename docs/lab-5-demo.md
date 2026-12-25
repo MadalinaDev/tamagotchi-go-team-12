@@ -21,6 +21,7 @@ Open these:
 To run the whole collection at once:
 
 ```sh
+set -a; . ./.env; set +a                       # loads the tokens the collections need
 npx newman run postman/lab-5.postman_collection.json \
   --env-var etl_admin_token=$ETL_ADMIN_TOKEN --env-var broker_admin_token=$BROKER_ADMIN_TOKEN \
   --env-var map_service_token=$MAP_SERVICE_TOKEN
