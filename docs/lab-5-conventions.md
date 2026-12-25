@@ -28,7 +28,7 @@ This page is the team contract: what changed, and what it means for every servic
 | Compose service | Image | Ports | What |
 | --- | --- | --- | --- |
 | `etcd` | `quay.io/coreos/etcd:v3.5.17` | 2379 (internal) | Patroni's leader lock and settings |
-| `pg-1`, `pg-2`, `pg-3` | `madalina060504/tamagotchi-postgres-ha:0.6.0` (Postgres 16 + PostGIS + Patroni, built from [db/ha](../db/ha)) | 5432, 8008 (internal) | The database cluster |
+| `pg-1`, `pg-2`, `pg-3` | `madalina060504/tamagotchi-postgres-ha:0.6.1` (Postgres 16 + PostGIS + Patroni, built from [db/ha](../db/ha); linux/amd64 and linux/arm64) | 5432, 8008 (internal) | The database cluster |
 | `postgres` | `haproxy:3.0.5-alpine` | **5432** leader, **5433** replicas, 7000 stats page, 8008 Patroni API | The database router; the old hostname |
 | `cache-1`, `cache-2`, `cache-3` | `redis:7.4.1-alpine` | 6379 (internal) | The sharded cache |
 | `warehouse` | `postgres:16.14-alpine` | 5434 → 5432 | The data warehouse |

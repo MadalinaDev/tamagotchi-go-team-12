@@ -79,8 +79,9 @@ services:
     restart: unless-stopped
 
   pg-1: &pg-node
-    # Postgres 16 + PostGIS + Patroni, built from db/ha in this repository.
-    image: madalina060504/tamagotchi-postgres-ha:0.6.0
+    # Postgres 16 + PostGIS + Patroni, built from db/ha in this repository. Multi-arch since
+    # 0.6.1 (linux/amd64 and linux/arm64), so it needs no platform pin.
+    image: madalina060504/tamagotchi-postgres-ha:0.6.1
     # Time for Patroni to stop Postgres cleanly and hand the leader lock to a replica.
     stop_grace_period: 30s
     depends_on:
