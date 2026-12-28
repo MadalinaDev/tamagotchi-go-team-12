@@ -1,33 +1,25 @@
 # Tamagotchi Go — PAD, Team 12
 
-Lab 0 plans a microservice backend where independently developed pet-care apps share users, creatures, battles, guilds and raids. Each app (a **package**) can define its own care statistics; global services provide interoperability without forcing all packages to use the same hunger/happiness model.
+Tamagotchi Go is a microservice backend where independently developed pet-care apps share users, creatures, battles, guilds and raids. Each app (a **package**) can define its own care statistics; global services provide interoperability without forcing all packages to use the same hunger/happiness model.
 
-**Status:** architecture and communication-contract proposal for implementation in later labs. The service allocation and technology split below are confirmed; the concrete gameplay constants and API design are the initial baseline for team review. **Lab 1:** all eight services are implemented, published on Docker Hub and started together by [docker-compose.yml](docker-compose.yml). See [Lab 1 — Running the whole system](#lab-1--running-the-whole-system) for the images, requirements, run steps and contract updates. **Lab 4:** a message broker now sits between the gateway and the services and between the services themselves; see [Lab 4 — Message broker](#lab-4--message-broker) and the [architecture](#architecture). **Lab 5:** the databases run on a replicated Patroni cluster with automatic failover, the gateway and the broker share a sharded cache (consistent hashing), an ETL service loads a data warehouse, and account deletion is a saga coordinated by the broker; see [Lab 5 — Sharding and replication](#lab-5--sharding-and-replication).
+It runs as eight domain services (Go and TypeScript / NestJS) behind a Python **API Gateway** and **Message Broker**, with **Service Discovery**, a replicated **Patroni** database cluster, a sharded **Redis** cache, a **data warehouse** with an ETL service, and a monitoring stack. Every image is published on Docker Hub, and one [docker-compose.yml](docker-compose.yml) starts the whole system: see [Running it](#running-it).
+
+This page describes the system as it runs now. What each lab delivered is in the [lab history](docs/lab-history.md).
 
 ## Contents
 
 - [Team and service boundaries](#team-and-service-boundaries)
 - [Architecture](#architecture)
 - [Technologies and trade-offs](#technologies-and-trade-offs)
+- [Running it](#running-it)
+- [Images](#images)
+- [Verifying](#verifying)
+- [Operations](#operations)
 - [Communication contract](#communication-contract)
 - [Game rules and cross-service operations](#game-rules-and-cross-service-operations)
+- [Data layer: replication, cache, warehouse and sagas](#data-layer-replication-cache-warehouse-and-sagas)
 - [Contribution workflow](#contribution-workflow)
-- [Lab 5 — Sharding and replication](#lab-5--sharding-and-replication)
-- [Lab 4 — Message broker](#lab-4--message-broker)
-- [Lab 3 — Scaling up](#lab-3--scaling-up)
-- [Lab 3 — Service Discovery, Gateway, User Management and Map](#lab-3--service-discovery-gateway-user-management-and-map)
-- [Lab 3 — Sabina's services with replicas](#lab-3--sabinas-services-with-replicas)
-- [Lab 3 — Sava's services with replicas](#lab-3--savas-services-with-replicas)
-- [Lab 2 — Running through the Gateway](#lab-2--running-through-the-gateway)
-- [Lab 3 — Vica's services with replicas](#lab-3--vicas-services-with-replicas)
-- [Lab 2 — Vica's services behind the Gateway](#lab-2--vicas-services-behind-the-gateway)
-- [Lab 2 — User Management and Map behind the Gateway](#lab-2--user-management-and-map-behind-the-gateway)
-- [Lab 1 — Running the whole system](#lab-1--running-the-whole-system)
-- [Lab 1 — Running Sava's services](#lab-1--running-savas-services)
-- [Lab 1 — Running User Management and Map](#lab-1--running-user-management-and-map)
-- [Lab 1 — Running Sabina's services](#lab-1--running-sabinas-services)
-- [Lab 1 — Running Vica's services](#lab-1--running-vicas-services)
-- [Repository setup and Lab 0 checklist](#repository-setup-and-lab-0-checklist)
+- [Lab history](#lab-history)
 
 ## Team and service boundaries
 
@@ -43,6 +35,17 @@ Lab 0 plans a microservice backend where independently developed pet-care apps s
 | Sabina | **Package Registry** | Package metadata, developer/moderator membership, user-package registrations, versioned care-stat definitions, admin raid definitions and scheduling | User authentication/friendships, live pet values, running raid HP |
 
 **Boundary decisions:** Package Registry is authoritative for user-package registrations; User Management can expose a read projection. Guild checks user identities and friendships through User Management and package eligibility through Package Registry. This resolves the topic's overlapping references to registration/identity. Local currency is recorded by User Management in separate package wallets; package-specific earning rules remain under that package's trusted backend. No client may directly award money or XP.
+
+The platform around the eight services is Mădălina's:
+
+| Component | Responsibility |
+| --- | --- |
+| **API Gateway** | The single REST entry point: JWT checks, routing to the broker, response and token cache, log download |
+| **Message Broker** | Queues from the gateway to the services, calls between services, topics, dead letters, load balancing, circuit breakers, saga coordination |
+| **Service Discovery** | Registry of the running replicas, health and load polls, alerts |
+| **Database cluster, cache** | Patroni cluster behind the router `postgres`; three Redis nodes |
+| **ETL service and data warehouse** | Copies every database into a star schema |
+| **Monitoring** | Prometheus, Loki, Alloy and Grafana |
 
 ## Architecture
 
@@ -98,7 +101,7 @@ flowchart LR
     PG -.- ET
     ETL -->|"5433, read-only"| RT
     ETL -->|"load"| DW
-    SVC -->|"Notification push"| F
+    SVC -->|"Notification push (mocked)"| F
     MON -.->|"scrape /metrics · collect logs"| MB
     MON -.-> SD
     MON -.->|"Patroni, ETL metrics"| PG
@@ -177,50 +180,281 @@ An interactive version is in [`docs/diagrams/system-map.html`](docs/diagrams/sys
 
 - **Databases:** every service has its **own PostgreSQL database and credentials** (PostGIS for Map). Tables and credentials stay isolated; services never read another service's database. Since Lab 5 the server is a three-node Patroni cluster behind the router `postgres`; only the ETL service reads every database, from a replica, as the read-only `etl_reader`.
 - **Not drawn as separate arrows:** the gateway reads User Management's JWKS to verify tokens (through the broker's `user-management` queue), and Monster Raid's live HP (SSE) is streamed through the gateway and the broker like any other response.
-- **Ports:** only the gateway's 8080 is published for REST, plus Guild's 8083 for the direct WebSocket. All other service ports are `expose:` only. For the demo, the broker (8090), Service Discovery (8089), Prometheus (9090), Loki (3100) and Grafana (3000) are published too, and since Lab 5 the database router (5432 leader, 5433 replicas, 7000 status page, 8008 Patroni API), the warehouse (5434) and the ETL service (8091).
+- **Ports:** only the gateway's 8080 is published for REST, plus Guild's 8083 for the direct WebSocket. All other service ports are `expose:` only. For the demo, the broker (8090, and gRPC on 50051), Service Discovery (8089), Prometheus (9090), Loki (3100) and Grafana (3000) are published too, and since Lab 5 the database router (5432 leader, 5433 replicas, 7000 status page, 8008 Patroni API), the warehouse (5434) and the ETL service (8091).
 - **Header trust:**
   - The gateway strips every client-supplied `Authorization`, `X-Auth-*`, `X-Service-*` and `X-Gateway-*` header, and injects its own plus `X-Gateway-Secret`.
   - Services trust identity headers only next to that secret, so a forged `X-Auth-User-Id` sent straight to Guild's public port is rejected.
 - **Task controls:** the gateway and every service bound each task to 5 s (`504 TASK_TIMEOUT`) and 50 concurrent tasks (`503 TOO_MANY_CONCURRENT_TASKS`, `Retry-After`).
 
-Since Lab 4 every service-to-service call goes through the message broker (HTTP on the same `/internal/...` paths, or gRPC `Broker.Call`), and events become topics as their owners adopt them ([Lab 4 conventions](docs/lab-4-conventions.md), section 6.6).
+Every service-to-service call goes through the message broker (gRPC `Broker.Call`, or HTTP on the same `/internal/...` paths), and events are broker topics ([Lab 4 conventions](docs/lab-4-conventions.md), section 6).
 
-| Caller / producer | Receiver | Purpose | How (Lab 4) |
+| Caller / producer | Receiver | Purpose | How |
 | --- | --- | --- | --- |
 | Clients | All public service APIs | REST commands and queries; user JWT | Gateway → the broker queue of the service |
 | Clients | Guild | WebSocket chat; REST history and tickets | Ticket and negotiation through the gateway, socket direct |
 | Clients | Monster Raid | Live raid HP (SSE) | Streamed through the gateway and the broker |
 | Map | User Management | Filter friends/enemies and unrelated proximity candidates | Broker, gRPC `Broker.Call` |
 | User Management | Package Registry | Verify local-wallet registration and pinned raid reward rules | Broker, gRPC `Broker.Call` |
-| Package Registry | User Management, Guild | Validate developer identity and scheduled raid target guild | Broker, HTTP `/internal/...` (gRPC once the owner adds it) |
-| Notification | Guild | Resolve the recipient set for raid-start notifications | Broker, HTTP `/internal/...` (gRPC once the owner adds it) |
-| Guild | User Management, Package Registry | Verify invitee identity, accepted friendship and shared package | Broker, HTTP `/internal/...` (gRPC once the owner adds it) |
-| Guild | Notification | `GuildInvited` | Broker to `/internal/v1/dev/events` today; topic `guild.invited` planned |
-| Tamagotchi | Package Registry | Verify registration; retrieve immutable care rules and sprite configuration | Broker, HTTP `/internal/...` (gRPC once the owner adds it) |
-| Battle | Tamagotchi, Package Registry, User Management | Reserve pets, snapshot stats/rules, settle pet XP/transfer and global currency | Broker, HTTP `/internal/...` (gRPC once the owner adds it) |
-| Monster Raid | Guild, Tamagotchi, Package Registry, User Management | Check membership, reserve primary pets, read rules, settle rewards | Broker, HTTP `/internal/...` (gRPC once the owner adds it) |
-| Package Registry | Monster Raid | Activate/cancel a scheduled raid using a versioned definition | Broker to `/internal/v1/dev/raid-events` today; topic `raid.scheduled` planned |
+| Package Registry | User Management, Guild | Validate developer identity and scheduled raid target guild | Broker, gRPC `Broker.Call` |
+| Notification | Guild | Resolve the recipient set for raid-start notifications | Broker, gRPC `Broker.Call` |
+| Guild | User Management, Package Registry | Verify invitee identity, accepted friendship and shared package | Broker, gRPC `Broker.Call` |
+| Guild | Notification | `GuildInvited` | Broker topic `guild.invited`, from Guild's outbox |
+| Tamagotchi | Package Registry | Verify registration; retrieve immutable care rules and sprite configuration | Broker, gRPC `Broker.Call` |
+| Battle | Tamagotchi, Package Registry, User Management | Reserve pets, snapshot stats/rules, settle pet XP/transfer and global currency | Broker, gRPC `Broker.Call` |
+| Monster Raid | Guild, Tamagotchi, Package Registry, User Management | Check membership, reserve primary pets, read rules, settle rewards | Broker, gRPC `Broker.Call` |
+| Package Registry | Monster Raid | Activate/cancel a scheduled raid using a versioned definition | Broker topics `raid.activation-requested` and `raid.cancellation-requested` |
 | User Management, Map | Any subscriber | `user.registered`, `friend.*`, `enemy.*`, `users.nearby` | Broker topics, durable, at least once (Map subscribes to `friend.removed`, `enemy.unmarked`) |
-| Guild, Battle, Tamagotchi, Monster Raid | Notification | Persist and deliver targeted user notifications | Broker to `/internal/v1/dev/events` today; topics as owners adopt them |
+| Battle | Tamagotchi | Record the result of a finished battle | Broker topic `battle.finished` |
+| User Management, Map, Guild, Monster Raid | Notification | Persist and deliver targeted user notifications | Broker topics `friend.requested`, `users.nearby`, `guild.invited`, `raid.started`, `raid.finished` |
+| Message Broker | User Management, Map | Steps of the [account-deletion saga](#account-deletion-saga) | Broker calls `/internal/v1/sagas/...` on the services |
+
+Push notifications are mocked: Notification logs them, and nothing reaches Firebase. The system map and its views still draw Firebase Cloud Messaging as the intended target.
 
 ## Technologies and trade-offs
 
-| Services | Language / framework | Storage | Transports |
+| Component | Language / technology | Storage | Transports |
 | --- | --- | --- | --- |
-| Battle, Tamagotchi | Go | PostgreSQL | REST/JSON, RabbitMQ |
-| Guild, Notification | Go | PostgreSQL | REST/JSON, RabbitMQ; Guild WebSockets; Notification Firebase SDK |
-| User Management, Map | TypeScript / NestJS | PostgreSQL; PostGIS extension for Map; Prisma ORM | REST/JSON, RabbitMQ |
-| Monster Raid, Package Registry | TypeScript / NestJS | PostgreSQL; Prisma ORM | REST/JSON, RabbitMQ |
-| API Gateway | Python | none (stateless; JWKS cached in memory) | REST/JSON in and out, JWT (RS256 via JWKS), SSE pass-through, WebSocket negotiation |
+| Battle, Tamagotchi | Go | PostgreSQL | REST/JSON; gRPC and topics through the Message Broker |
+| Guild, Notification | Go | PostgreSQL | REST/JSON; gRPC and topics through the Message Broker; Guild WebSockets; Notification push (Firebase, mocked) |
+| User Management, Map | TypeScript / NestJS | PostgreSQL; PostGIS extension for Map; Prisma ORM | REST/JSON; gRPC and topics through the Message Broker; Map SSE |
+| Monster Raid, Package Registry | TypeScript / NestJS | PostgreSQL; Prisma ORM | REST/JSON; gRPC and topics through the Message Broker; Monster Raid SSE |
+| API Gateway | Python | none of its own; answers and verified tokens cached in Redis | REST/JSON in and out, JWT (RS256 via JWKS), SSE pass-through, WebSocket negotiation |
+| Message Broker | Python | SQLite (durable events, dead letters, sagas) | HTTP and gRPC |
+| Service Discovery | Python | in memory | HTTP |
+| ETL service | Python | reads the service databases, writes the warehouse | HTTP |
+| Database cluster | PostgreSQL 16 + PostGIS, Patroni, etcd, HAProxy | one volume per node | PostgreSQL protocol, streaming replication |
+| Cache | Redis 7.4, three nodes | memory only | Redis protocol |
+| Data warehouse | PostgreSQL 16 | star schema `dw` | PostgreSQL protocol |
+| Monitoring | Prometheus, Loki, Alloy, Grafana | see [Data volumes](#data-volumes) | HTTP |
 
 - **TypeScript / NestJS:** typed DTOs, validation and modules fit accounts, maps, raids and package configuration. Prisma simplifies PostgreSQL access across the four NestJS services. It needs more initial structure than a minimal HTTP library; runtime validation is still necessary because TypeScript types disappear at runtime.
-- **Go:** single static binary, low memory/startup time and goroutines fit turn-based battle validation, concurrent pet reservation/settlement, guild chat fan-out and notification delivery. Explicit error handling and `database/sql` keep settlement logic auditable. Trade-off is more boilerplate than NestJS modules and a less batteries-included WebSocket/Firebase ecosystem, handled here with explicit reconnect/history and delivery-retry logic. Using exactly these two languages (Go + TypeScript, four services each) satisfies the course requirement against tooling overhead.
-- **PostgreSQL:** transactions, unique constraints and row locking protect wallets, pet ownership and concurrent turns. Tamagotchi uses JSONB for different packages' care values, validated against Registry definitions. PostgreSQL per service simplifies tooling, but a single local server shares a failure domain.
+- **Go:** single static binary, low memory/startup time and goroutines fit turn-based battle validation, concurrent pet reservation/settlement, guild chat fan-out and notification delivery. Explicit error handling and `database/sql` keep settlement logic auditable. Trade-off is more boilerplate than NestJS modules and a less batteries-included WebSocket/Firebase ecosystem, handled here with explicit reconnect/history and delivery-retry logic. Using exactly these two languages (Go + TypeScript, four services each) satisfies the course requirement against tooling overhead. The platform components (gateway, broker, Service Discovery, ETL service) are Python.
+- **PostgreSQL:** transactions, unique constraints and row locking protect wallets, pet ownership and concurrent turns. Tamagotchi uses JSONB for different packages' care values, validated against Registry definitions. One database per service simplifies tooling. The server is a Patroni cluster (one leader, two replicas), so a database node can fail; the single etcd, the single router and the one Docker host are still shared points of failure.
 - **PostGIS:** indexed geographic distance queries avoid scanning every location. This adds an extension to operate. The six-metre proximity threshold is a gameplay approximation, not a promise of GPS precision.
-- **REST / JSON:** inspectable payloads, easy support in both stacks (Go and TypeScript) and immediate responses for turns and reads. More verbose than Protobuf; cross-service HTTP calls need bounded timeouts and cannot provide a distributed database transaction.
-- **RabbitMQ:** durable asynchronous notification and scheduling events decouple producers from consumer availability. Adds broker operation, duplicate handling and eventual consistency. Critical reward settlement uses explicit idempotent APIs and a persisted coordinator rather than assuming event delivery is exactly once.
-- **WebSockets:** required real-time guild chat without polling. Requires reconnect/history recovery and membership rechecks. Initial battles and raids use REST commands/polling; the assignment does not require a battle WebSocket.
-- **Firebase Cloud Messaging:** fulfills the topic's push requirement. Requires a Firebase project, server credentials, client registration/permission and platform configuration (HTTPS and a service worker for web). A successful Firebase send is not proof that a user saw the message; the Notification inbox is durable.
+- **REST / JSON:** inspectable payloads, easy support in both stacks (Go and TypeScript) and immediate responses for turns and reads. More verbose than Protobuf; calls between services therefore use gRPC through the broker. They need bounded timeouts and cannot provide a distributed database transaction.
+- **Our own Message Broker (Python) with topics:** one place for queues, load balancing, circuit breakers, durable events and sagas; publishers do not know who listens. It is one more component to run and, with a single instance, a single point of failure. Delivery is at least once, so consumers must handle duplicates. Critical reward settlement uses explicit idempotent APIs and a persisted coordinator rather than assuming event delivery is exactly once.
+- **WebSockets and SSE:** required real-time guild chat without polling over a WebSocket. Requires reconnect/history recovery and membership rechecks. Battles use REST commands/polling; raid HP and nearby users are streamed with server-sent events.
+- **Firebase Cloud Messaging:** fulfills the topic's push requirement. The running stack uses a logging mock, so it needs no Firebase project. Real delivery requires a Firebase project, server credentials, client registration/permission and platform configuration (HTTPS and a service worker for web). A successful Firebase send is not proof that a user saw the message; the Notification inbox is durable.
+
+## Running it
+
+### Requirements
+
+- **Docker:** Docker Desktop (macOS, or Windows with WSL 2) or Docker Engine with the Compose v2 plugin (`docker compose version`). No Go, database or access to the private repositories is needed. Node.js is needed only to run the Postman collections with Newman.
+- **Memory:** the stack is 34 containers. A 3.8 GB Docker VM was already too small for the smaller Lab 4 stack, so give Docker more than that.
+- **Internet:** for the first `docker compose up`, which pulls the images.
+- **Free host ports:**
+
+| Port | What |
+| --- | --- |
+| 8080 | API Gateway |
+| 8083 | Guild chat WebSocket (`guild-ws`) |
+| 8089 | Service Discovery |
+| 8090, 50051 | Message Broker (HTTP, gRPC) |
+| 8091 | ETL service |
+| 5432 | Database router: the leader (change with `POSTGRES_HOST_PORT`) |
+| 5433 | Database router: the replicas, read-only |
+| 7000 | Database router status page |
+| 8008 | Patroni API |
+| 5434 | Data warehouse |
+| 3000 | Grafana |
+| 3100 | Loki |
+| 9090 | Prometheus |
+
+All other service ports stay inside the Docker network.
+
+### Passwords and tokens
+
+Copy `.env.example` to `.env` and replace every `change_me`. Use letters, digits and underscores only, because the values go into SQL and connection URLs unencoded. `.env` is git-ignored.
+
+| Variables | Needed |
+| --- | --- |
+| `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD`, `PATRONI_API_PASSWORD` | Required: the database cluster |
+| `BATTLE_DB_PASSWORD`, `TAMAGOTCHI_DB_PASSWORD`, `GUILD_DB_PASSWORD`, `NOTIFICATION_DB_PASSWORD`, `USER_MANAGEMENT_DB_PASSWORD`, `MAP_DB_PASSWORD`, `RAID_DB_PASSWORD`, `REGISTRY_DB_PASSWORD` | Required: one database user per service |
+| `ETL_DB_PASSWORD`, `WAREHOUSE_DB_PASSWORD`, `WAREHOUSE_READER_PASSWORD` | Required: the ETL service and the warehouse |
+| `GATEWAY_SECRET`, `DISCOVERY_TOKEN` | Required: the header the services trust; writes to Service Discovery |
+| `BATTLE_SERVICE_TOKEN`, `TAMAGOTCHI_SERVICE_TOKEN`, `GUILD_SERVICE_TOKEN`, `NOTIFICATION_SERVICE_TOKEN`, `USER_MANAGEMENT_SERVICE_TOKEN`, `MAP_SERVICE_TOKEN`, `RAID_SERVICE_TOKEN`, `REGISTRY_SERVICE_TOKEN` | Required: one token per service for calls between services |
+| `BROKER_ADMIN_TOKEN`, `ETL_ADMIN_TOKEN` | Optional: empty disables the operator endpoints of the broker and the ETL service, which the Lab 4 and Lab 5 collections use |
+| `GRAFANA_ADMIN_PASSWORD` | Optional: defaults to `admin` |
+| `ALERT_DISCORD_WEBHOOK_URL`, `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Optional: empty means alerts are only logged |
+| `POSTGRES_HOST_PORT`, `GATEWAY_ADMIN_USER_IDS` | Optional: the defaults in `.env.example` work |
+
+### Start
+
+```sh
+git clone https://github.com/MadalinaDev/tamagotchi-go-team-12.git
+cd tamagotchi-go-team-12
+cp .env.example .env          # replace every change_me
+docker compose up -d --wait   # pulls the images and starts everything
+docker compose ps             # every service with a healthcheck shows (healthy)
+```
+
+- **Startup order:** etcd and the database nodes start first. The router `postgres` turns healthy once a leader accepts connections, and the services wait for it.
+- **First start:** when the cluster is created, [`db/init/01-create-databases.sh`](db/init/01-create-databases.sh) creates the eight databases and their users and enables PostGIS in `map_db`, and [`db/ha/post-bootstrap.sh`](db/ha/post-bootstrap.sh) adds the read-only `etl_reader`. Database passwords are set only then.
+- **Seeds:** each service applies its own migrations. Services with `SEED_ON_START=true` seed themselves only while their tables are empty; see [`db/seed.md`](db/seed.md) and [`db/seed/`](db/seed). The seeded accounts are `alice@example.com`, `bob@example.com`, `carol@example.com` and `admin@example.com`, all with the demo password `password123`.
+- **More replicas:** `docker compose up -d --scale user-management-service=3`.
+
+### Data volumes
+
+| Volume | Holds |
+| --- | --- |
+| `pg1-data`, `pg2-data`, `pg3-data` | The database cluster's three nodes |
+| `etcd-data` | Patroni's leader lock and settings |
+| `warehouse-data` | The data warehouse |
+| `broker-data` | The broker's events, dead letters and sagas |
+| `alloy-data` | How far Alloy has read each container's logs |
+
+`docker compose down` keeps them. `docker compose down -v` deletes them: the next start creates and seeds everything again. The cache is not persisted, and Prometheus, Loki and Grafana have no named volume.
+
+### Apple Silicon
+
+`tamagotchi-postgres-ha` and Vica's two images (Guild, Notification) are multi-arch and run natively. The other ten custom images are published for amd64 only; Compose pins them to `platform: linux/amd64`, and Docker Desktop runs them through emulation (Rosetta). This is slower to start but needs no action.
+
+### Where the UIs are
+
+| What | Where |
+| --- | --- |
+| API | <http://localhost:8080> (`GET /health`, `GET /status`) |
+| Grafana | <http://localhost:3000>: viewing needs no login; `admin` / `GRAFANA_ADMIN_PASSWORD` to edit |
+| Prometheus | <http://localhost:9090> |
+| Database router status | <http://localhost:7000> |
+| Database cluster members | <http://localhost:8008/cluster> |
+| Registered replicas | <http://localhost:8089/v1/services> |
+| Broker queues and topics | <http://localhost:8090/v1/queues>, <http://localhost:8090/v1/topics> |
+| ETL status and runs | <http://localhost:8091/status>, <http://localhost:8091/v1/runs> |
+| Data warehouse | `psql -h localhost -p 5434 -U warehouse warehouse` |
+| System map | [`docs/diagrams/system-map.html`](docs/diagrams/system-map.html), opened in a browser after cloning |
+
+## Images
+
+The tags [docker-compose.yml](docker-compose.yml) runs. All are on public registries.
+
+| Service | Owner | Image | Source |
+| --- | --- | --- | --- |
+| API Gateway | Mădălina | [`madalina060504/tamagotchi-gateway-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-gateway-service) | [MadalinaDev/gateway-service](https://github.com/MadalinaDev/gateway-service) |
+| Message Broker | Mădălina | [`madalina060504/tamagotchi-message-broker:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-message-broker) | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) |
+| Service Discovery | Mădălina | [`madalina060504/tamagotchi-service-discovery:0.5.0`](https://hub.docker.com/r/madalina060504/tamagotchi-service-discovery) | [MadalinaDev/service-discovery](https://github.com/MadalinaDev/service-discovery) |
+| User Management | Mădălina | [`madalina060504/tamagotchi-user-management-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service) | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) |
+| Map | Mădălina | [`madalina060504/tamagotchi-map-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
+| ETL service | Mădălina | [`madalina060504/tamagotchi-etl-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-etl-service) | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) |
+| Database nodes `pg-1..3` (Postgres + PostGIS + Patroni) | Mădălina | [`madalina060504/tamagotchi-postgres-ha:0.6.1`](https://hub.docker.com/r/madalina060504/tamagotchi-postgres-ha) | this repository, [db/ha](db/ha) |
+| Battle | Sava | [`ekkusuu/tamagotchi-battle-service:0.6.1`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
+| Tamagotchi | Sava | [`ekkusuu/tamagotchi-tamagotchi-service:0.6.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-tamagotchi-service) | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) |
+| Guild | Vica | [`nikvnln/tamagotchi-guild-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service) | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
+| Notification | Vica | [`nikvnln/tamagotchi-notification-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-notification-service) | [vikanicologlo/notification-service](https://github.com/vikanicologlo/notification-service) |
+| Monster Raid | Sabina | [`sabinapopescu/tamagotchi-monster-raid-service:0.6.1`](https://hub.docker.com/r/sabinapopescu/tamagotchi-monster-raid-service) | [sabinapopescu/monster-raid-service](https://github.com/sabinapopescu/monster-raid-service) |
+| Package Registry | Sabina | [`sabinapopescu/tamagotchi-package-registry-service:0.6.1`](https://hub.docker.com/r/sabinapopescu/tamagotchi-package-registry-service) | [sabinapopescu/package-registry-service](https://github.com/sabinapopescu/package-registry-service) |
+| Database router `postgres` | — | [`haproxy:3.0.5-alpine`](https://hub.docker.com/_/haproxy) | upstream |
+| `etcd` | — | [`quay.io/coreos/etcd:v3.5.17`](https://quay.io/repository/coreos/etcd) | upstream |
+| Cache `cache-1..3` | — | [`redis:7.4.1-alpine`](https://hub.docker.com/_/redis) | upstream |
+| Data warehouse | — | [`postgres:16.14-alpine`](https://hub.docker.com/_/postgres) | upstream |
+| Prometheus | — | [`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus) | upstream |
+| Loki | — | [`grafana/loki:3.3.2`](https://hub.docker.com/r/grafana/loki) | upstream |
+| Alloy | — | [`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy) | upstream |
+| Grafana | — | [`grafana/grafana:11.4.0`](https://hub.docker.com/r/grafana/grafana) | upstream |
+| `guild-ws` | — | [`alpine/socat:1.8.1.3`](https://hub.docker.com/r/alpine/socat) | upstream |
+
+## Verifying
+
+With the stack running, run every collection in [`postman/`](postman/) with Newman from the repository root. The block needs a POSIX shell (on Windows, Git Bash or WSL). It loads `.env`, because the internal and operator requests need its tokens.
+
+```sh
+set -a; . ./.env; set +a
+npx newman run postman/battle-service.postman_collection.json
+npx newman run postman/tamagotchi-service.postman_collection.json
+npx newman run postman/guild-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var service_token=$GUILD_SERVICE_TOKEN
+npx newman run postman/notification-service.postman_collection.json -e postman/local.postman_environment.json \
+  --env-var service_token=$NOTIFICATION_SERVICE_TOKEN
+npx newman run postman/user-management-service.postman_collection.json \
+  --env-var map_service_token=$MAP_SERVICE_TOKEN --env-var battle_service_token=$BATTLE_SERVICE_TOKEN
+npx newman run postman/map-service.postman_collection.json
+npx newman run postman/monster-raid-service.postman_collection.json --env-var service_token=$RAID_SERVICE_TOKEN
+npx newman run postman/package-registry-service.postman_collection.json --env-var service_token=$REGISTRY_SERVICE_TOKEN
+npx newman run postman/lab-4-broker.postman_collection.json \
+  --env-var broker_admin_token=$BROKER_ADMIN_TOKEN --env-var map_service_token=$MAP_SERVICE_TOKEN
+npx newman run postman/lab-5.postman_collection.json \
+  --env-var etl_admin_token=$ETL_ADMIN_TOKEN --env-var broker_admin_token=$BROKER_ADMIN_TOKEN \
+  --env-var map_service_token=$MAP_SERVICE_TOKEN
+```
+
+To use the Postman app instead, import a collection with [`postman/local.postman_environment.json`](postman/local.postman_environment.json), set its token variables to the values from `.env`, and run it top to bottom in the Collection Runner.
+
+| Collection | Requests | Token variables, from `.env` |
+| --- | --- | --- |
+| battle-service | 14 | — |
+| tamagotchi-service | 14 | — |
+| guild-service | 42 | `service_token`: `GUILD_SERVICE_TOKEN` |
+| notification-service | 15 | `service_token`: `NOTIFICATION_SERVICE_TOKEN` |
+| user-management-service | 30 | `map_service_token`: `MAP_SERVICE_TOKEN`, `battle_service_token`: `BATTLE_SERVICE_TOKEN` |
+| map-service | 12 | — |
+| monster-raid-service | 31 | `service_token`: `RAID_SERVICE_TOKEN` |
+| package-registry-service | 33 | `service_token`: `REGISTRY_SERVICE_TOKEN` |
+| lab-4-broker | 27 | `broker_admin_token`: `BROKER_ADMIN_TOKEN`, `map_service_token`: `MAP_SERVICE_TOKEN` |
+| lab-5 | 44 | `etl_admin_token`: `ETL_ADMIN_TOKEN`, `broker_admin_token`: `BROKER_ADMIN_TOKEN`, `map_service_token`: `MAP_SERVICE_TOKEN` |
+
+Newman can report more requests than this: some collections also log in or poll from their scripts.
+
+The [smoke workflow](.github/workflows/lab1-smoke.yml) starts the same stack in GitHub Actions, runs these ten collections and then crashes the database leader ([`failover.sh`](.github/smoke/failover.sh)).
+
+## Operations
+
+### Downloading the logs
+
+`GET /api/v1/admin/logs` on the gateway downloads every container's logs from Loki. It is for admins only: a JWT with the `admin` role, for example the seeded admin's. Other users get `403`.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `since` | `1h` | `30s`, `15m`, `2h`, `1d` (at most 7 days) |
+| `service` | all | e.g. `map`, `message-broker` |
+| `level` | all | `DEBUG`, `INFO`, `WARN` or `ERROR` |
+| `request_id` | — | One request across every service |
+| `contains` | — | A text the line contains |
+| `limit` | 5000 | The newest lines |
+| `format` | `ndjson` | Or `text` |
+
+The answer is a file (`Content-Disposition: attachment; filename="tamagotchi-logs-<time>.ndjson"`): every log line as written, in time order, each with the `container` it came from. If Loki does not answer, the gateway returns `503 LOGS_UNAVAILABLE` ([Lab 4 conventions](docs/lab-4-conventions.md), section 9.3).
+
+```sh
+# 1. log in as the seeded admin and copy access_token from the answer
+curl -s -X POST http://localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"password123"}'
+# 2. the broker's warnings of the last hour, as text
+curl -H "Authorization: Bearer <access_token>" \
+  "http://localhost:8080/api/v1/admin/logs?since=1h&service=message-broker&level=WARN&format=text" \
+  -o tamagotchi-logs.txt
+```
+
+### Grafana and Prometheus
+
+- **Grafana** (<http://localhost:3000>) opens on the dashboard *Tamagotchi Go: services, broker and logs*: replicas, requests and load per service, gateway statuses and latency, queues, breakers, reroutes, topic events, deliveries and log panels. A second dashboard, *Tamagotchi Go: database cluster, cache, sagas and warehouse (Lab 5)*, shows the leader and replication lag, cache hit ratios, saga outcomes, ETL runs and SQL panels on the warehouse.
+- **Prometheus** (<http://localhost:9090>) scrapes the broker, the gateway, Service Discovery (which exports every replica's health and load), the ETL service, the three Patroni nodes and itself, and keeps two days ([monitoring/prometheus.yml](monitoring/prometheus.yml)).
+- **Logs:** Alloy sends every container's output to Loki ([monitoring/config.alloy](monitoring/config.alloy)).
+- **Alerts:** Service Discovery sends high load and replicas going down to Discord or Telegram (`ALERT_*` in `.env`).
+
+### Broker queues and dead letters
+
+```sh
+curl http://localhost:8090/v1/queues          # every service's queue and replicas (load, in flight, breaker)
+curl http://localhost:8090/v1/topics          # topics, subscribers and counters
+curl http://localhost:8090/v1/dead-letters    # the dead-letter channel (?topic=&subscriber=&limit=)
+curl http://localhost:8089/v1/services        # replicas with grpc_port and topics
+```
+
+- A delivery goes to the dead-letter channel when the subscriber rejects it, when it fails 6 times (retries after 1, 2, 4, 8 and 16 s), or when the event is older than 1 hour.
+- While a subscriber has no replica to take it, a delivery waits without using an attempt. A service keeps its subscriptions for 24 hours after its last replica left.
+- `POST /v1/dead-letters/{id}/replay` sends one back with fresh attempts, and `DELETE /v1/dead-letters/{id}` drops it. Both need `Authorization: Bearer <BROKER_ADMIN_TOKEN>`.
+
+### Database cluster and failover
+
+```sh
+curl -s localhost:8008/cluster                     # members, roles, lag
+docker compose exec pg-1 /opt/patroni/bin/patronictl -c /etc/patroni/patroni.yml list
+docker compose exec pg-1 /opt/patroni/bin/patronictl -c /etc/patroni/patroni.yml switchover --leader pg-1 --candidate pg-2 --force
+docker compose stop <leader>                       # failover: a replica takes over in about 2 s
+```
+
+The `switchover` line assumes `pg-1` is the leader. Measured on the full stack ([Lab 5 conventions](docs/lab-5-conventions.md), section 3): a stopped leader is replaced in about 2 s, and a crashed one in about 22 s (the lock has to expire). No acknowledged write was lost, and the old leader rejoins as a replica.
 
 ## Communication contract
 
@@ -228,16 +462,17 @@ Since Lab 4 every service-to-service call goes through the message broker (HTTP 
 
 Each service is the only writer to its database. Cross-service IDs are references, not cross-database foreign keys. Reads go through the owner API; projections are explicitly non-authoritative. Amounts and XP use non-negative integer units. No floating-point money.
 
-- Public paths start `/api/v1`; internal paths start `/internal/v1`. Each path belongs to the service under which it is listed. Internal routes are not public client APIs.
+- Public paths start `/api/v1`; internal paths start `/internal/v1`. Each path belongs to the service under which it is listed. Internal routes are not public client APIs: the gateway answers `404` for them, and services reach them through the message broker.
 - Requests and responses are JSON (`application/json`), except `204` responses and WebSocket upgrades. Names are `snake_case`.
 - Type notation below: `Id` = UUID string; `Time` = RFC 3339 UTC string; `Int` = signed 32-bit JSON integer; `Long` = JSON integer from 0 through 9,007,199,254,740,991; `Number` = finite JSON number; `Bool` = boolean; `T[]` = array; `T?` = optional field; `T | null` = required nullable field. Other fields are required. Definitions are schemas, not literal JSON.
 - `Map<Number>` means an object with string keys and numeric values. For care statistics, keys, limits and interpretation come from the pet's pinned package definition. Unknown stat keys are rejected; global normalization is not performed.
-- Public auth uses `Authorization: Bearer <JWT>`, issued by User Management. Validate signature, issuer, audience, expiry and subject locally using its JWKS endpoint. Access tokens last 15 minutes; hashed opaque refresh tokens last seven days and rotate on refresh. Admin status is provisioned administratively, never accepted from registration input. Guild/package roles come from their authoritative service.
-- Internal requests use narrowly scoped service credentials. Forwarded user context must be signed/verified, never a freely supplied user-ID header. Authenticate both the service and the initiating user where an action is user-driven. Each endpoint still enforces its listed role.
-- Mutating requests require `Idempotency-Key: <UUID>`. Scope keys to caller, method and path; store body hash and original result. Same key/body returns the original result after rechecking authorization; changed body returns `409`. Keep general keys 24 hours; business operation IDs for wallets, matches, raids and pet settlement remain with their ledger permanently. Retries outside the general window must first read resource state.
+- Public auth uses `Authorization: Bearer <JWT>`, issued by User Management. Only the **gateway** checks it: signature, issuer, audience, expiry and subject, with User Management's JWKS. It does not forward the token; it sets `X-Auth-User-Id`, `X-Auth-Roles` and `X-Gateway-Secret`, and services trust those identity headers only next to that secret. Access tokens last 15 minutes; hashed opaque refresh tokens last seven days and rotate on refresh. Admin status is provisioned administratively, never accepted from registration input, and travels in the token's `roles` claim. Guild/package roles come from their authoritative service.
+- Internal requests use one token per service (`*_SERVICE_TOKEN`). The broker checks it, removes client-supplied identity headers and sets `X-Service-Name` and `X-Gateway-Secret`. Each endpoint still enforces its listed role. Trusted package backends have no token in this stack, so nothing can currently call the two routes listed for them below.
+- `Idempotency-Key: <UUID>` identifies a command that may be retried; once a replica has received a `POST` or `PATCH`, the broker sends it to another one only if it carries the key. User Management and Map require it on mutating routes (except login, refresh and logout), keep the success response for 24 hours and answer `409` when the key is reused with another body. Battle and Tamagotchi store answers under the key when it is sent. The rule for every service is that the same key and body return the original result. Guild, Notification, Monster Raid and Package Registry accept the key but do not do this yet (their Lab 1 notes), so a retried raid attack, schedule or definition is applied twice ([#95](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/95), [#96](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/96)). Business operation IDs for wallets, matches, raids and pet settlement remain with their ledger permanently.
 - Lists accept `limit: Int?` (default 20, range 1–100) and `cursor: string?`, ordered by creation time then ID unless specified. `Page<T> = {items: T[], next_cursor: string | null}`. Cursors are opaque and scoped to the query and caller. Empty lists return `200` with `items: []`.
-- Internal calls time out after two seconds, with at most two retries with backoff for safe reads or commands retaining their original key. Unavailable dependencies yield `503`, not invented data or a successful reward. Persisted settlement workers may retry later with backoff and expose pending status.
+- Calls between services go through the message broker: one attempt gets 2 s, and the whole request, queue wait and reroutes included, 4.5 s. Unavailable dependencies yield `503`, not invented data or a successful reward. Persisted settlement workers may retry later with backoff and expose pending status.
 - Shared errors: `400` malformed JSON, `401` unauthenticated, `403` forbidden, `404` missing resource, `409` state/version/idempotency conflict, `422` invalid field values, `429` throttled, `503` dependency unavailable. `429` and retryable `503` include `Retry-After` seconds. Endpoint tables describe success bodies; common errors apply as appropriate.
+- Every service also serves `GET /health` and `GET /status` on its own port.
 
 ```text
 Error = {code: string, message: string, request_id: Id,
@@ -292,8 +527,10 @@ WalletResult = {operation: Operation, entries: WalletEntry[]}
 | `GET /internal/v1/users/{user_id}/relationships` | Map, Guild | None | `200 Relationships` |
 | `POST /internal/v1/wallets/settlements` | Battle or Raid | `CurrencySettlement` | `200 WalletResult`; same operation is applied once |
 | `POST /internal/v1/wallets/local-operations` | Trusted package backend | `{operation_id: Id, package_id: Id, user_id: Id, delta: Int, reason: string}` | `200 WalletResult`; caller bound to package and registered user; insufficient funds `409` |
+| `DELETE /api/v1/users/me` | User | None | `202` Saga; starts the [account-deletion saga](#account-deletion-saga) |
+| `POST /internal/v1/users/batch` | Guild, Registry, Battle, Map | `{user_ids: Id[]}`, 1–500 IDs | `200 {users: User[]}` in request order; unknown IDs omitted |
 
-Friends and enemies are mutually exclusive for a given user's view: marking an accepted friend as enemy requires removing the friendship first (`409` otherwise). Accepting a friendship while either side marks the other as enemy also returns `409`. Enemy marking is not a block and does not prevent combat. A global wallet starts at zero. A local wallet is lazily created after verifying Registry registration. For battle settlement, `recipient_ids` contains only `winner_id`, `rules_version` is 1 and definition fields are null; validate the version-1 constants below. For raids, winner/loser and rules_version are null, penalty is zero, and definition fields reference the immutable Registry reward policy. Only Battle can submit battle operations and only Raid can submit raid operations. Recipient IDs must be unique and authenticated coordinator input; ordinary users cannot call settlement. Atomically credit all recipients and debit `min(loser_balance, loser_penalty)`; balances never become negative. Unique `(source_kind, source_id)` prevents a second settlement even with a different operation ID.
+Friends and enemies are mutually exclusive for a given user's view: marking an accepted friend as enemy requires removing the friendship first (`409` otherwise). Accepting a friendship while either side marks the other as enemy also returns `409`. Enemy marking is not a block and does not prevent combat. A global wallet starts at zero. A local wallet is lazily created after verifying Registry registration. For battle settlement, `recipient_ids` contains only `winner_id`, `rules_version` is 1 and definition fields are null; validate the version-1 constants below. For raids, winner/loser and rules_version are null, penalty is zero, and definition fields reference the immutable Registry reward policy. Only Battle can submit battle operations and only Raid can submit raid operations. Recipient IDs must be unique and authenticated coordinator input; ordinary users cannot call settlement. Atomically credit all recipients and debit `min(loser_balance, loser_penalty)`; balances never become negative. Unique `(source_kind, source_id)` prevents a second settlement even with a different operation ID. An account that is being deleted or is deleted cannot log in or refresh (`401 ACCOUNT_DISABLED`).
 
 ### Tamagotchi API
 
@@ -400,8 +637,9 @@ Message = {message_id: Id, client_message_id: Id, guild_id: Id,
 | `DELETE /api/v1/guilds/{guild_id}/members/{user_id}` | Self, or leader removing another member | None | `204`; leader must transfer or disband first |
 | `DELETE /api/v1/guilds/{guild_id}` | Leader | None | `204`; disband and close chat; historical raid snapshots survive |
 | `GET /api/v1/guilds/{guild_id}/messages` | Member | Pagination; `after_message_id: Id?` for reconnect | `200 Page<Message>` chronological; cursor and after-ID mutually exclusive |
+| `POST /api/v1/guilds/{guild_id}/messages` | Member | `{client_message_id: Id, text: string}` | `201 Message`; the same rules as `chat.send` |
 | `POST /api/v1/guilds/{guild_id}/chat-tickets` | Member | `{}` | `201 {ticket: string, expires_at: Time}`; single-use, 30 seconds |
-| `GET /api/v1/guilds/{guild_id}/ws` | Ticket holder | Query `ticket: string` | `101` WebSocket upgrade |
+| `GET /api/v1/guilds/{guild_id}/ws` | Ticket holder | Query `ticket: string` | Through the gateway `200 {ws_url}`; the client then connects to that URL on Guild: `101` WebSocket upgrade |
 | `GET /internal/v1/guilds/{guild_id}/members/{user_id}` | Raid | None | `200 Member`; absent membership `404` |
 | `GET /internal/v1/guilds/{guild_id}` | Registry, Raid | None | `200 Guild`; verify target guild exists |
 
@@ -414,7 +652,7 @@ One guild per user; unique case-insensitive guild name, 3–50 characters, at mo
 | Server `chat.message` | `{type: "chat.message", message: Message}` | Broadcast to current guild members |
 | Server `chat.error` | `{type: "chat.error", client_message_id: Id \| null, error: Error}` | No message broadcast on failure |
 
-Unique `(author_id, client_message_id)` prevents duplicate sends; different text with reused ID is a conflict. Recheck membership on every send and before delivery; removal/disband closes access immediately. Heartbeat every 30 seconds; two missed pong responses close the socket. Auth expiry closes with `1008`, normal closure uses `1000`. Reconnect with a new ticket and REST `after_message_id`; deleted/nonexistent anchor returns `404`, never silently skips history. Redact ticket query strings from logs. Multi-instance deployment will need per-instance fan-out so every connected member receives persisted messages.
+Unique `(author_id, client_message_id)` prevents duplicate sends; different text with reused ID is a conflict. Recheck membership on every send and before delivery; removal/disband closes access immediately. Heartbeat every 30 seconds; two missed pong responses close the socket. Auth expiry closes with `1008`, normal closure uses `1000`. Reconnect with a new ticket and REST `after_message_id`; deleted/nonexistent anchor returns `404`, never silently skips history. Redact ticket query strings from logs. Guild runs as two replicas: tickets are in the database, and chat events reach every replica through Postgres `LISTEN`/`NOTIFY`, so every connected member receives persisted messages.
 
 ### Notification API
 
@@ -449,8 +687,11 @@ LocatedUser = {user: User, latitude: Number, longitude: Number, accuracy_m: Numb
 | `PUT /api/v1/map/location` | User | `Location` | `200 {accepted: Bool, location: Location}`; stale update returns false and retained location |
 | `GET /api/v1/map/users` | User | None | `200 {users: LocatedUser[], generated_at: Time}`; latest visible users |
 | `DELETE /api/v1/map/location` | User | None | `204`; stop sharing and clear current proximity memberships |
+| `GET /api/v1/map/stream` | User | None | `200 text/event-stream`: `users` (the body of `GET /api/v1/map/users`) whenever it changes, `error`, `ping` every 15 s |
 
 Latitude is −90..90, longitude −180..180, accuracy is positive. Accept only strictly newer updates, at most 30 seconds in the future and 120 seconds old. Invalid time/coordinates return `422`. Locations become stale after 120 seconds and are omitted, including friends/enemies. "Always visible" means no distance cutoff for friends/enemies with a fresh shared location, not fabricated or indefinitely retained coordinates. Friends/enemies can still be returned if the caller has no fresh location; their `distance_m` is then null. Unknown users require fresh locations for both parties and distance ≤6 m. Return at most 500 users, prioritizing relationships then nearest strangers; an implementation needing more must version this contract with map tiling/pagination.
+
+While an account is being deleted, and afterwards, that user is on nobody's map, and their `PUT /api/v1/map/location` answers `409 ACCOUNT_BEING_DELETED`.
 
 For fresh unrelated users, emit one `UsersNearby` per proximity entry, addressed to both. Use canonical sorted pair IDs and an atomic pair-state update to prevent simultaneous updates generating duplicates. Re-arm only after distance >10 m or a location becomes stale/deleted, with a 60-second notification cooldown. Map never creates a friendship or battle itself.
 
@@ -531,7 +772,7 @@ Monster HP must be positive; damage/defense/rewards non-negative; weaknesses and
 
 ### Asynchronous event contract
 
-RabbitMQ uses a durable topic exchange `tamagotchi.events.v1`, persistent JSON messages, publisher confirms and manual acknowledgements. Each subscribing service has its own durable queue; replicas of that service compete on that queue. Transactional outbox rows are committed with business state. Consumers save inbox deduplication and their local effects in one transaction before acknowledging. Publisher retries retain the same event ID.
+Events are broker topics. A publisher sends the JSON envelope below with gRPC `Broker.Publish` or `POST {broker}/v1/topics/{topic}/events`, authenticated by its service token. The broker stores the event and one delivery per subscribed service in SQLite before it answers `202`, then delivers to one replica of each subscriber: gRPC `ServiceEndpoint.Deliver`, or `POST /internal/v1/events`. A service subscribes by listing topics in its Service Discovery registration. Delivery is at least once. Publishers write events to a transactional outbox together with the business state and retry with the same event ID. Consumers deduplicate by event ID or make the effect idempotent.
 
 ```text
 Event<T> = {event_id: Id, type: string, version: Int, producer: string,
@@ -550,23 +791,27 @@ RaidStarted = {raid_id: Id, guild_id: Id, ends_at: Time}
 RaidFinished = {raid_id: Id, guild_id: Id, state: "completed" | "failed" | "cancelled", participant_ids: Id[]}
 ```
 
-| Type / routing key | Producer | Consumer queue | Notification recipient / effect |
+User Management's other topics carry `user.registered` `{user_id, username, display_name}`, `friend.accepted` and `friend.removed` `{friendship_id, user_ids}`, and `enemy.marked` and `enemy.unmarked` `{user_id, enemy_id}`.
+
+| Type / topic | Publisher | Subscriber | Notification recipient / effect |
 | --- | --- | --- | --- |
-| `FriendRequested` / `friend.requested` | User Management | `notification.events.v1` | Recipient |
-| `UsersNearby` / `users.nearby` | Map | `notification.events.v1` | Exactly the two distinct sorted user IDs |
-| `GuildInvited` / `guild.invited` | Guild | `notification.events.v1` | Invitee |
-| `BattleRequested` / `battle.requested` | Battle | `notification.events.v1` | Opponent |
-| `BattleCompleted` / `battle.completed` | Battle | `notification.events.v1` | Winner and loser; only after settlement |
-| `PetActivityStarted` / `pet.activity-started` | Tamagotchi | `notification.events.v1` | Distinct pet owners; reservation successfully committed |
-| `PetTransferred` / `pet.transferred` | Tamagotchi | `notification.events.v1` | Previous and new owner |
-| `RaidActivationRequested` / `raid.activation-requested` | Registry | `raid.scheduling.v1` | Create a raid once per schedule |
-| `RaidCancellationRequested` / `raid.cancellation-requested` | Registry | `raid.scheduling.v1` | Record tombstone or cancel active raid and release pets |
-| `RaidStarted` / `raid.started` | Raid | `notification.events.v1` | Guild member snapshot resolved through Guild (internal API below) |
-| `RaidFinished` / `raid.finished` | Raid | `notification.events.v1` | Recorded participants |
+| `FriendRequested` / `friend.requested` | User Management | Notification | Recipient |
+| `UsersNearby` / `users.nearby` | Map | Notification | Exactly the two distinct sorted user IDs |
+| `GuildInvited` / `guild.invited` | Guild | Notification | Invitee |
+| `BattleRequested` / `battle.requested` | Battle | none | — |
+| `BattleCompleted` / `battle.finished` | Battle | Tamagotchi | Records the result; published after settlement |
+| `PetActivityStarted` / `pet.activity-started` | Tamagotchi | none | — |
+| `PetTransferred` / `pet.transferred` | Tamagotchi | none | — |
+| `RaidActivationRequested` / `raid.activation-requested` | Package Registry | Monster Raid | Create a raid once per schedule |
+| `RaidCancellationRequested` / `raid.cancellation-requested` | Package Registry | Monster Raid | Record tombstone or cancel active raid and release pets |
+| `RaidStarted` / `raid.started` | Monster Raid | Notification | Guild member snapshot resolved through Guild (internal API below) |
+| `RaidFinished` / `raid.finished` | Monster Raid | Notification | Recorded participants |
+| `user.registered`, `friend.accepted`, `enemy.marked` | User Management | none | — |
+| `friend.removed`, `enemy.unmarked` | User Management | Map | Re-arms the proximity pair |
 
 Additional internal endpoint owned by Guild: `GET /internal/v1/guilds/{guild_id}/members`, authorized to Notification, returns `200 {members: Member[]}`. Guilds are capped at 100 members, making this a bounded response. Resolve `RaidStarted` recipients once when processing the event and persist that recipient set; if the guild no longer exists, record the event as handled with no recipients. Dependency outages retry rather than treating membership as empty.
 
-`version` is 1. `correlation_id` is the principal resource ID (battle, raid, schedule, friendship, encounter, invite or pet activity/operation). Producer and type must match the table; consumers reject invalid schemas/IDs. Exchange permissions limit publishers and subscriptions. New optional fields are backward-compatible; changed semantics/removed fields require a new major event version. Schema-invalid or conflicting messages go to the consumer's dead-letter queue. Transient failures retry after 1, 5 and 30 seconds, then go to `<queue>.dlq` for inspection/replay with unchanged IDs. Business IDs also deduplicate where a duplicate event could be generated with a new event ID. Delivery order is not assumed; schedule revisions/tombstones handle cancellation before activation.
+`version` is 1. `correlation_id` is the principal resource ID (battle, raid, schedule, friendship, encounter, invite or pet activity/operation). Producer and type must match the table; consumers reject invalid schemas/IDs. New optional fields are backward-compatible; changed semantics/removed fields require a new major event version. A rejected delivery goes to the dead-letter channel; a failed one is retried and then dead-lettered (see [Broker queues and dead letters](#broker-queues-and-dead-letters)). Business IDs also deduplicate where a duplicate event could be generated with a new event ID. Delivery order is not assumed; schedule revisions/tombstones handle cancellation before activation.
 
 Example:
 
@@ -587,6 +832,18 @@ Wire `producer` identifiers are `user-management`, `map`, `guild`, `battle`, `ta
   }
 }
 ```
+
+Notification still accepts `POST /internal/v1/dev/events` with the same envelope (its Postman collection uses it). Monster Raid's `POST /internal/v1/dev/raid-events` answers `404` in this stack.
+
+### Designed, not implemented yet
+
+The contract above includes parts that the lab notes record as missing, with no later note saying they were added:
+
+- Guild leadership transfer, `POST /api/v1/guilds/{guild_id}/leadership` ([Guild notes](docs/lab-1-contract-vica.md)).
+- Package staff and moderator endpoints; the package developer is the only package staff ([Package Registry notes](docs/lab-1-contract-sabina.md)).
+- The raid attack limit of one per second (`429`) ([Monster Raid notes](docs/lab-1-contract-sabina.md)).
+- The persisted raid scheduler: a schedule is activated with `POST …/activate` ([Package Registry notes](docs/lab-1-contract-sabina.md)).
+- Real Firebase delivery, with delivery jobs, retries and invalid-token cleanup ([Notification notes](docs/lab-3-contract-vica.md)).
 
 ## Game rules and cross-service operations
 
@@ -629,80 +886,38 @@ On victory, every participant with at least one accepted damaging attack receive
 - Send stale positions or simultaneous proximity updates; no incorrect location rollback or duplicate encounter event.
 - Remove a guild member during chat; future reads/sends/delivery denied, reconnect recovers only authorized history.
 
-## Contribution workflow
+<a id="lab-5--sharding-and-replication"></a>
 
-This section defines the team policy. **Documented rules are not proof that GitHub enforcement is enabled**; owner actions are tracked in [the setup checklist](docs/lab-0-checklist.md).
-
-- `main`: presentation-ready milestones. `dev`: integration. Both are permanent.
-- Create task branches from updated `dev`: `<type>/<short-kebab-description>` with an optional `lab-<number>/` segment (for example `<type>/lab-0/<short-kebab-description>`), where type is `feat`, `fix`, `docs`, `test`, `refactor` or `chore`.
-- Use Conventional Commits: `docs(battle): define combat contracts`, `chore(submodules): link tamagotchi service`. Write your own contributions from your own account; review shared contracts with the service owners.
-- Task PRs target `dev`, use the [PR template](.github/pull_request_template.md), pass **PR policy**, and receive **one teammate approval** on the latest changes. Resolve review discussions before merging. Any changed cross-service contract needs review by an affected owner.
-- Squash task PRs into `dev`, then delete the task branch. Release PRs go **`dev` → `main` using a merge commit**, preserving the shared ancestry of the long-lived branches. Do not squash/rebase repeated releases between those branches.
-- Protect `main` and `dev`: require PRs, one approval, dismiss stale approvals, resolve conversations and require the `PR policy` check. Block force pushes/deletion. Do not require linear history on `main`, because milestone merges use merge commits. Avoid administrator bypass.
-- Bootstrap exception: an empty repository needs one initial setup commit to establish `main`/`dev`. Any subsequent unreviewed bootstrap merge must be explicitly recorded in the PR; it is not the normal contribution workflow.
-- PR title: `<type>(<scope>): <imperative summary>`. Description: **Summary**, **Verification**, **Contract impact**, **Checklist**. Explain checks performed; do not claim tests ran when only docs changed.
-- Lab 0 verification is documentation/contract review, link checks and PR-policy CI. There is no runnable-service coverage claim. During implementation, target **80% line coverage for business logic**, plus mandatory tests for wallet/pet settlement, authorization, concurrency and failure recovery even if coverage already passes. Each service configures its own test runner and measures coverage locally/CI.
-- Tag milestones on `main`: `v0.1.0` for Lab 0, `v0.2.0` for the next pre-1.0 milestone; patch versions for compatible fixes. A public stable API reaches `v1.0.0`; breaking changes after that increase major. Tags represent completed milestones, not unreviewed drafts.
-- Keep secrets, `.env`, Firebase service-account keys and dependencies out of Git. Use placeholders in `.env.example`. Individual repos must apply their own `.gitignore` because the parent repo's ignore file does not govern submodule contents.
-
-Private repos admit the professor(s), not teammates, as required by the lab. Peer review of shared contracts happens in this public repo; the private owner applies the agreed contract in their own README. Do not require an unavailable teammate approval in private repo settings.
-
-## Lab 5 — Sharding and replication
+## Data layer: replication, cache, warehouse and sagas
 
 Lab 5 adds the data layer. The team contract is [docs/lab-5-conventions.md](docs/lab-5-conventions.md). The endpoints, data formats and verification of Mădălina's parts are in [docs/lab-5-contract-madalina.md](docs/lab-5-contract-madalina.md), Sabina's in [docs/lab-5-contract-sabina.md](docs/lab-5-contract-sabina.md), Vica's in [docs/lab-5-contract-vica.md](docs/lab-5-contract-vica.md), Sava's in [docs/lab-5-contract-sava.md](docs/lab-5-contract-sava.md), and the walk-through for the demo is [docs/lab-5-demo.md](docs/lab-5-demo.md).
 
-| Grade | What | Where |
-| --- | --- | --- |
-| 2–3 | The architecture diagram and system map show the forgotten components and the cache, the data warehouse and the ETL service | [Architecture](#architecture), [system map](docs/diagrams/system-map.html) |
-| 4 | A data warehouse (Postgres, star schema `dw`) and an ETL service that loads it from every database every 60 s | `warehouse`, [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) |
-| 5 | Replication with automatic failover: Patroni, one leader and two replicas (one synchronous), etcd, and the router `postgres` | [db/ha](db/ha), [conventions §3](docs/lab-5-conventions.md#3-the-database-cluster-replication-and-failover-grade-5) |
-| 6 | Cache: common GETs, verified tokens and JWKS in the gateway, user lookups in the broker | [conventions §4](docs/lab-5-conventions.md#4-the-cache-grades-6-and-7) |
-| 7 | Three Redis nodes sharded by consistent hashing; research and comparison with Redis Cluster | [docs/lab-5-consistent-hashing.md](docs/lab-5-consistent-hashing.md) |
-| 8–9 | Account deletion as a saga coordinated by the message broker, with compensations, instead of 2PC | [conventions §6](docs/lab-5-conventions.md#6-distributed-transactions-the-account-deletion-saga-grades-8-and-9) |
-| 10 | Postman, diagrams, Docker Hub `0.6.0`, and the endpoints and data formats below | [postman/lab-5.postman_collection.json](postman/lab-5.postman_collection.json) |
+### Database cluster and replication
 
-**What runs (new in Compose):**
-
-- **The database cluster:**
-  - `etcd`;
-  - `pg-1`, `pg-2`, `pg-3` (`madalina060504/tamagotchi-postgres-ha:0.6.1`, multi-arch);
-  - the router `postgres` (HAProxy: 5432 leader, 5433 replicas, 7000 stats, 8008 Patroni API).
-- **The cache:** `cache-1`, `cache-2`, `cache-3` (Redis 7.4).
-- **The warehouse:** `warehouse` (Postgres 16, port 5434).
-- **The ETL service:** `etl-service` (`madalina060504/tamagotchi-etl-service:0.6.0`, port 8091).
-- **New versions:** the gateway, the message broker, User Management, Map, Guild, Notification and Tamagotchi are `0.6.0`; Battle, Monster Raid and Package Registry are `0.6.1`. The other images are unchanged.
+- **Databases:** `pg-1`, `pg-2` and `pg-3` form a Patroni cluster: one leader and two streaming replicas, one of them synchronous, with the leader lock in etcd. A replica is promoted when the leader fails, and the old leader rejoins with `pg_rewind`.
+- **Router:** services connect to `postgres:5432` (HAProxy), which always forwards to the current leader; port 5433 reaches the replicas, read-only.
 - **During a database failover** User Management, Map, Monster Raid, Package Registry, Guild, Notification, Battle and Tamagotchi answer `503 DEPENDENCY_UNAVAILABLE` with `Retry-After: 2` while their database is unreachable (conventions section 3.3), which the broker does not count against the replica.
 
-**Docker Hub images** (everything the stack runs). Every image is public and pinned to a version, and each one's `latest` is the same build.
+Commands and measured failover times are in [Database cluster and failover](#database-cluster-and-failover).
 
-| Service | Owner | Image | Source |
-| --- | --- | --- | --- |
-| API Gateway | Mădălina | [`madalina060504/tamagotchi-gateway-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-gateway-service) | [MadalinaDev/gateway-service](https://github.com/MadalinaDev/gateway-service) |
-| Message Broker | Mădălina | [`madalina060504/tamagotchi-message-broker:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-message-broker) | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) |
-| Service Discovery | Mădălina | [`madalina060504/tamagotchi-service-discovery:0.5.0`](https://hub.docker.com/r/madalina060504/tamagotchi-service-discovery) | [MadalinaDev/service-discovery](https://github.com/MadalinaDev/service-discovery) |
-| User Management | Mădălina | [`madalina060504/tamagotchi-user-management-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service) | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) |
-| Map | Mădălina | [`madalina060504/tamagotchi-map-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
-| ETL service | Mădălina | [`madalina060504/tamagotchi-etl-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-etl-service) | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) |
-| Database nodes `pg-1..3` (Postgres + PostGIS + Patroni) | Mădălina | [`madalina060504/tamagotchi-postgres-ha:0.6.1`](https://hub.docker.com/r/madalina060504/tamagotchi-postgres-ha) | this repository, [db/ha](db/ha) |
-| Battle | Sava | [`ekkusuu/tamagotchi-battle-service:0.6.1`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
-| Tamagotchi | Sava | [`ekkusuu/tamagotchi-tamagotchi-service:0.6.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-tamagotchi-service) | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) |
-| Guild | Vica | [`nikvnln/tamagotchi-guild-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service) | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
-| Notification | Vica | [`nikvnln/tamagotchi-notification-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-notification-service) | [vikanicologlo/notification-service](https://github.com/vikanicologlo/notification-service) |
-| Monster Raid | Sabina | [`sabinapopescu/tamagotchi-monster-raid-service:0.6.1`](https://hub.docker.com/r/sabinapopescu/tamagotchi-monster-raid-service) | [sabinapopescu/monster-raid-service](https://github.com/sabinapopescu/monster-raid-service) |
-| Package Registry | Sabina | [`sabinapopescu/tamagotchi-package-registry-service:0.6.1`](https://hub.docker.com/r/sabinapopescu/tamagotchi-package-registry-service) | [sabinapopescu/package-registry-service](https://github.com/sabinapopescu/package-registry-service) |
+### Cache
 
-Infrastructure, public upstream images:
-- [`haproxy:3.0.5-alpine`](https://hub.docker.com/_/haproxy): the database router `postgres`;
-- [`quay.io/coreos/etcd:v3.5.17`](https://quay.io/repository/coreos/etcd);
-- [`redis:7.4.1-alpine`](https://hub.docker.com/_/redis): the cache;
-- [`postgres:16.14-alpine`](https://hub.docker.com/_/postgres): the warehouse;
-- [`prom/prometheus:v2.55.1`](https://hub.docker.com/r/prom/prometheus);
-- [`grafana/loki:3.3.2`](https://hub.docker.com/r/grafana/loki);
-- [`grafana/alloy:v1.5.1`](https://hub.docker.com/r/grafana/alloy);
-- [`grafana/grafana:11.4.0`](https://hub.docker.com/r/grafana/grafana);
-- [`alpine/socat:1.8.1.3`](https://hub.docker.com/r/alpine/socat): `guild-ws`.
+The gateway and the broker share three Redis nodes (64 MB each, least-recently-used eviction, no persistence) and place every key with consistent hashing: MD5 positions on a 64-bit ring, 160 virtual nodes per node ([research and comparison with Redis Cluster](docs/lab-5-consistent-hashing.md)). A node that fails is skipped for 10 s. The cache never fails a request: an error or a 250 ms timeout is a miss.
 
-**New endpoints** (the data formats follow the table):
+- **Gateway:** caches successful GETs of packages, care and raid definitions, battle rules, pet types and user profiles (60 or 300 s), verified tokens and the JWKS. A successful write through the gateway makes that service's cached answers stale at once ([allowlist](docs/lab-5-conventions.md#42-what-the-gateway-caches)). A change that does not go through the gateway can stay stale for up to the TTL.
+- **Broker:** caches User Management's `GET /internal/v1/users/{id}` for 60 s.
+
+### Data warehouse and ETL
+
+Every 60 s the ETL service reads every service database from a replica, as the read-only `etl_reader` (from the leader only when no replica answers), and loads a star schema `dw` in the `warehouse` database in one transaction ([tables read and schema](docs/lab-5-conventions.md#5-the-data-warehouse-and-the-etl-service-grades-3-and-4)). No email address, password, message text, device token or coordinate is copied. Grafana reads the warehouse as `dw_reader`.
+
+### Account-deletion saga
+
+`DELETE /api/v1/users/me` changes two databases, so it runs as a saga coordinated by the message broker instead of a two-phase commit. Steps: `deactivate-account` (User Management), `hide-from-map` (Map), `erase-account` (User Management, the pivot) and `purge-map-data` (Map). A step refused before the pivot is compensated in reverse order; after it, the last step is retried until it succeeds ([protocol](docs/lab-5-conventions.md#6-distributed-transactions-the-account-deletion-saga-grades-8-and-9)). The sequence diagram is below the data formats.
+
+### Endpoints of the data layer
+
+The data formats follow the table.
 
 | Service | Method and path | Who | What |
 | --- | --- | --- | --- |
@@ -899,598 +1114,52 @@ sequenceDiagram
     Note over MB,M: a step refused before the pivot is undone in reverse: unhide, reactivate
 ```
 
-Run and look:
-
-```sh
-docker compose up -d --wait
-curl -s localhost:8008/cluster                 # the Patroni cluster: leader, synchronous standby, replica
-curl -s localhost:8091/v1/runs?limit=1         # the ETL's last run: rows read from the replicas and loaded
-# Grafana http://localhost:3000: "database cluster, cache, sagas and warehouse (Lab 5)"
-set -a; . ./.env; set +a                       # loads the tokens the collections need
-npx newman run postman/lab-5.postman_collection.json \
-  --env-var etl_admin_token=$ETL_ADMIN_TOKEN --env-var broker_admin_token=$BROKER_ADMIN_TOKEN \
-  --env-var map_service_token=$MAP_SERVICE_TOKEN
-docker compose stop <leader>                   # failover: a replica takes over in about 2 s
-```
-
-The `.env` file needs six new values: `REPLICATION_PASSWORD`, `PATRONI_API_PASSWORD`, `ETL_DB_PASSWORD`, `WAREHOUSE_DB_PASSWORD`, `WAREHOUSE_READER_PASSWORD` and `ETL_ADMIN_TOKEN` (see [.env.example](.env.example)). The databases start empty on the new cluster; the old `pgdata` volume of Labs 1–4 is no longer used.
-
-## Lab 4 — Message broker
-
-Lab 4 puts a message broker between the gateway and the services and between the services. The team contract is [docs/lab-4-conventions.md](docs/lab-4-conventions.md); what Mădălina's parts implement and how they were verified is in [docs/lab-4-contract-madalina.md](docs/lab-4-contract-madalina.md).
-
-- **Message broker** ([MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker), Python, `0.5.0`, ports 8090 and 50051):
-  - a queue per service for the gateway's requests;
-  - service-to-service calls over HTTP and gRPC;
-  - least-loaded routing, a circuit breaker per replica and rerouting to another replica;
-  - topics with durable queues, a dead-letter channel and thread-per-request.
-- **Gateway `0.5.0`:** routes through the broker, serves no `/internal` route, exports `/metrics`, and lets admins download every container's logs (`GET /api/v1/admin/logs`).
-- **Service Discovery `0.5.0`:** registrations carry `grpc_port` and `topics`; `/metrics` exports every replica's load.
-- **User Management and Map `0.5.0`:** they call each other over gRPC through the broker, publish their outbox events on topics, and Map subscribes to `friend.removed` and `enemy.unmarked`.
-- **Monster Raid and Package Registry `0.5.0`** ([Sabina's Lab 4 notes](docs/lab-4-contract-sabina.md)): gRPC through the broker both ways. Package Registry publishes raid activations and cancellations from its outbox, and Monster Raid creates and cancels raids from those topics and publishes `raid.started` and `raid.finished`.
-- **Guild and Notification `0.5.0`** ([Vica's Lab 4 notes](docs/lab-4-contract-vica.md)): gRPC through the broker both ways. Guild publishes `guild.invited` from its outbox; Notification subscribes to `friend.requested`, `users.nearby`, `guild.invited`, `raid.started` and `raid.finished` and turns them into inbox entries.
-- **Monitoring:** Prometheus, Loki with Grafana Alloy, and Grafana with a provisioned dashboard.
-
-Run and look:
-
-```sh
-docker compose up -d --wait
-curl http://localhost:8090/v1/queues          # every service's queue and replicas (load, in flight, breaker)
-curl http://localhost:8090/v1/topics          # topics, subscribers and counters
-curl http://localhost:8090/v1/dead-letters    # the dead-letter channel
-curl http://localhost:8089/v1/services        # replicas with grpc_port and topics
-# Grafana: http://localhost:3000 · Prometheus: http://localhost:9090
-set -a; . ./.env; set +a                       # loads the tokens the collections need
-npx newman run postman/lab-4-broker.postman_collection.json \
-  --env-var broker_admin_token=$BROKER_ADMIN_TOKEN --env-var map_service_token=$MAP_SERVICE_TOKEN
-```
-
-## Lab 3 — Scaling up
-
-Lab 3 runs every service as 2–3 replicas that register with a new Service
-Discovery service. The Gateway spreads requests over them with round robin,
-every caller has a circuit breaker, every component serves `GET /status` and
-writes JSON logs, and Service Discovery alerts the team when a replica's load
-becomes critical. The rules every owner implements, and the shared tasks
-still to assign, are in [docs/lab-3-conventions.md](docs/lab-3-conventions.md).
-The Service Discovery repository is the one exception to the private-repo
-rule above: the lab asks to invite the professor and all teammates.
-
-## Lab 3 — Service Discovery, Gateway, User Management and Map
-
-Service Discovery `0.4.1`, the Gateway `0.4.0` and User Management and Map `0.4.0` follow the [Lab 3 conventions](docs/lab-3-conventions.md) (#56). The details and what was verified are in [Mădălina's Lab 3 contract notes](docs/lab-3-contract-madalina.md).
-
-- **Service Discovery** ([MadalinaDev/service-discovery](https://github.com/MadalinaDev/service-discovery), port 8089):
-  - registration with heartbeats, a TTL and Gateway evictions;
-  - `GET /status` polls of every replica every 5 s, with high/critical load and down alerts to Discord or Telegram (`ALERT_*` in `.env`).
-- **Gateway** (gateway-service#10): round-robin over the registered replicas of each service, and a circuit breaker per replica. 3 failures within 17.5 s evict the replica from Service Discovery. Services that do not register yet keep their configured URL.
-- **Replicas.** User Management and Map run as two replicas. Guild, Notification, Monster Raid and Package Registry now register with the merged contract (`DISCOVERY_API=v56`).
-
-Run and look:
-
-```sh
-docker compose up -d --wait
-curl http://localhost:8089/v1/services          # every registered replica, with health and load
-curl http://localhost:8080/status               # the Gateway's routing table and breakers
-docker compose up -d --scale user-management-service=3
-docker compose logs -f gateway-service          # access lines name the replica that answered
-```
-
-## Lab 3 — Sabina's services with replicas
-
-Monster Raid and Package Registry `0.4.0` follow the Lab 3 conventions (CPR #55 / #56; both Service Discovery drafts are supported through `DISCOVERY_API`). The details and what was verified are in the [Lab 3 contract notes](docs/lab-3-contract-sabina.md).
-
-**What changed:**
-
-- **`GET /health` and `GET /status`** on every replica: load, database check, breaker states (no secret, not counted by the task limit).
-- **Structured JSON logs** with `service`, `instance_id`, `event` and `request_id`; `X-Request-Id` is forwarded on every outgoing call.
-- **Service Discovery.** Each replica registers after it listens, sends heartbeats, waits out an eviction cooldown and deregisters on `SIGTERM`. Until Service Discovery answers, registration retries with backoff and requests are served normally.
-- **Circuit breaker** per dependency: 3 failures in 17.5 s open it for 17.5 s (`503 DEPENDENCY_UNAVAILABLE` with `Retry-After`), then one trial call.
-- **Replicas: 2 each.**
-  - Monster Raid's live HP stream gets the attacks of every replica through Postgres `LISTEN`/`NOTIFY`.
-  - Package Registry keeps all state in Postgres; its seed runs once, under table locks.
-
-**Show it** (after `docker compose up -d --wait`):
-
-```sh
-docker compose ps monster-raid-service package-registry-service    # two replicas each
-docker compose exec monster-raid-service node -e "fetch('http://127.0.0.1:8087/status').then(r=>r.text()).then(console.log)"
-docker compose logs monster-raid-service | grep '"event":"live.listening"'
-```
-
-## Lab 3 — Sava's services with replicas
-
-Battle and Tamagotchi `0.4.0` follow the [Lab 3 conventions](docs/lab-3-conventions.md) (#56). The details and what was verified are in [Sava's Lab 3 contract notes](docs/lab-3-contract-sava.md).
-
-**What changed:**
-
-- **`GET /status`** on every replica with the section 4 body: load counters, database check, breaker states. It needs no secret and the task limit does not count it.
-- **Structured JSON logs** with `service`, `instance_id`, `event` and `request_id`; `X-Request-Id` is forwarded on every outgoing call.
-- **Service Discovery.** Each replica registers after it listens (`POST /v1/instances`, Bearer `DISCOVERY_TOKEN`), sends heartbeats, waits out an eviction quarantine and deregisters on `SIGTERM`. Until Service Discovery answers, registration retries with backoff and requests are served normally.
-- **Circuit breaker** per dependency: 3 failures (transport error, timeout or `5xx`) in 17.5 s open it for 17.5 s (`503 DEPENDENCY_UNAVAILABLE`), then one trial call.
-- **Replicas: 2 each.**
-  - Battle's turn timeouts, challenge expiry and preparation are claimed with `FOR UPDATE SKIP LOCKED` and a lease, so only one replica applies each.
-  - Tamagotchi keeps reservations, settlement and idempotency records in Postgres.
-  - Seeding runs under `pg_advisory_xact_lock`, and each replica's pool is capped by `DB_POOL_SIZE` (5).
-
-**Show it** (after `docker compose up -d --wait`):
-
-```sh
-docker compose ps battle-service tamagotchi-service          # two replicas each
-curl -s http://localhost:8089/v1/services/battle/instances   # both registered, health and load
-docker compose exec battle-service wget -qO- http://127.0.0.1:8081/status
-```
-
-## Lab 2 — Running through the Gateway
-
-Lab 2 puts the Python Gateway in front of every REST call: port **8080** is the
-only REST entry point. The Gateway validates `Authorization: Bearer <JWT>`
-(User Management RS256 via JWKS), strips it, and forwards trusted identity
-headers plus `X-Gateway-Secret`. Migrated services (`Battle`, `Tamagotchi`
-`0.3.0` with `AUTH_MODE=gateway`; `Monster Raid`, `Package Registry` `0.3.1`;
-`Guild`, `Notification`, `User Management`, `Map` `0.3.0`)
-trust only those headers, call each other only through the Gateway, and have
-a 5 s task timeout and a 50-task concurrency limit; their REST ports are
-internal-only.
-The full rules are in [docs/lab-2-conventions.md](docs/lab-2-conventions.md).
-
-Sava's part is done and verified: Gateway ([MadalinaDev/gateway-service](https://github.com/MadalinaDev/gateway-service),
-Sava's Battle/Tamagotchi routes), Battle and Tamagotchi `0.3.0` images
-(`ekkusuu/tamagotchi-battle-service:0.3.0`,
-`ekkusuu/tamagotchi-tamagotchi-service:0.3.0`, both + `latest`), full combat
-engine and pet reservation/settlement, CI publishing on merge to `main`.
-
-Sabina's part is done and verified: the Gateway's Monster Raid and Package
-Registry routes and its task-limit middleware (MadalinaDev/gateway-service#3,
-connection-pool fix in #5), Monster Raid and Package Registry `0.3.1`
-(`sabinapopescu/tamagotchi-monster-raid-service:0.3.1`,
-`sabinapopescu/tamagotchi-package-registry-service:0.3.1`, both + `latest`),
-live raid HP over SSE through the Gateway, the Package Registry seed, and CI
-publishing on merge to `main`. Both services call Guild, Tamagotchi, User
-Management and each other through the Gateway, with no mocks left (details in
-[docs/lab-2-contract-sabina.md](docs/lab-2-contract-sabina.md)).
-
-Run and verify (`.env` needs the Lab 2 tokens/secrets from `.env.example`):
-
-```sh
-docker compose up -d --wait
-curl http://localhost:8080/health
-set -a; . ./.env; set +a                       # loads the tokens the collections need
-npx newman run postman/battle-service.postman_collection.json
-npx newman run postman/tamagotchi-service.postman_collection.json
-npx newman run postman/monster-raid-service.postman_collection.json --env-var "service_token=$RAID_SERVICE_TOKEN"
-npx newman run postman/package-registry-service.postman_collection.json --env-var "service_token=$REGISTRY_SERVICE_TOKEN"
-```
-
-Both collections log in as the seeded users (`alice@example.com` /
-`password123`, seeded by User Management) and exercise CRUD plus the
-challenge/decline and selection flows through the Gateway. Full battle
-accept → settlement relies on the convention packages and registrations that
-Package Registry `0.3.1` seeds (`SEED_ON_START=true`); Guild chat tickets
-are served by Guild `0.3.0`.
-
-## Lab 3 — Vica's services with replicas
-
-Guild and Notification `0.4.1` follow the Lab 3 conventions (CPR #55 / #56; both Service Discovery drafts are supported through `DISCOVERY_API`). The details and what was verified are in the [Lab 3 contract notes](docs/lab-3-contract-vica.md).
-
-**What changed:**
-
-- **`GET /status`** on every replica: load, database check, breaker states (no secret, not counted by the task limit).
-- **Structured JSON logs** with `service`, `instance_id`, `event` and `request_id`; `X-Request-Id` is forwarded on every outgoing call.
-- **Service Discovery.** Each replica registers after it listens, sends heartbeats and deregisters on `SIGTERM`. Until Service Discovery answers, registration retries with backoff and requests are served normally.
-- **Circuit breaker** per dependency: 3 failures in 17.5 s open it for 17.5 s (`503 DEPENDENCY_UNAVAILABLE`), then one trial call.
-- **Replicas: 2 each.**
-  - Guild's chat tickets are in the database, and chat events reach every replica through Postgres `LISTEN`/`NOTIFY`, so a message sent to any replica reaches every socket.
-  - Guild replicas have no host port. A small `guild-ws` proxy (`alpine/socat`) publishes `8083` and hands each connection to a Guild replica, so the `ws://localhost:8083` that the gateway hands out always works.
-  - Notification keeps all state in the database.
-
-**Show it** (after `docker compose up -d --wait`):
-
-```sh
-docker compose ps guild-service notification-service    # two replicas each
-curl -s localhost:8083/status                            # instance_id, load, breakers
-docker compose logs guild-service | grep '"event":"chat.listening"'
-```
-
-## Lab 2 — Vica's services behind the Gateway
-
-Guild and Notification `0.3.0` follow the [Lab 2 conventions](docs/lab-2-conventions.md). The details and what was verified are in the [Lab 2 contract notes](docs/lab-2-contract-vica.md).
-
-**Images (public, `0.3.0` + `latest`, linux/amd64 and linux/arm64), published by each repository's CI on merge to `main`:**
-
-- [`nikvnln/tamagotchi-guild-service:0.3.0`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service)
-- [`nikvnln/tamagotchi-notification-service:0.3.0`](https://hub.docker.com/r/nikvnln/tamagotchi-notification-service)
-
-**What changed:**
-
-- **Gateway headers.** Both services accept REST only from the gateway: `X-Auth-User-Id` / `X-Auth-Roles` or `X-Service-Name`, together with `X-Gateway-Secret`. `X-Mock-User-Id` is gone.
-- **Ports.** Notification is `expose:` only. Guild publishes 8083 solely for the direct chat WebSocket.
-- **Calls through the gateway.** Outgoing calls use the service token and are all real in the compose file (`USE_MOCKS=false`): Guild → User Management, Guild → Package Registry, Guild → Notification (`GuildInvited`) and Notification → Guild.
-- **WebSocket chat (grade 7).**
-  1. `POST /api/v1/guilds/{id}/chat-tickets` through the gateway gives a single-use 30 s ticket.
-  2. `GET /api/v1/guilds/{id}/ws?ticket=...` at the gateway returns `{"ws_url": "ws://localhost:8083/..."}`.
-  3. The client connects to Guild directly and exchanges `chat.send` / `chat.ack` / `chat.message` / `chat.error`.
-- **Task controls (grade 8).** 5 s deadline (`504 TASK_TIMEOUT`) and 50 concurrent tasks (`503 TOO_MANY_CONCURRENT_TASKS`, `Retry-After: 1`) in both services.
-
-**Verify** (after `docker compose up -d --wait`). `service_token` can be any `*_SERVICE_TOKEN` value from `.env`:
-
-```sh
-set -a; . ./.env; set +a                       # loads the tokens the collections need
-npx newman run postman/guild-service.postman_collection.json -e postman/local.postman_environment.json --env-var service_token=$GUILD_SERVICE_TOKEN
-npx newman run postman/notification-service.postman_collection.json -e postman/local.postman_environment.json --env-var service_token=$NOTIFICATION_SERVICE_TOKEN
-```
-
-## Lab 2 — User Management and Map behind the Gateway
-
-Mădălina's User Management and Map `0.3.0` follow the [Lab 2 conventions](docs/lab-2-conventions.md). The details and what was verified are in the [Lab 2 contract notes](docs/lab-2-contract-madalina.md).
-
-**Images (public, `0.3.0` + `latest`), published by each repository's CI on merge to `main`:**
-
-- [`madalina060504/tamagotchi-user-management-service:0.3.0`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service)
-- [`madalina060504/tamagotchi-map-service:0.3.0`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service)
-
-**What changed:**
-
-- **Gateway headers.** Both services accept REST only from the gateway: `X-Auth-User-Id` (or `X-Service-Name` on User Management's internal routes), together with `X-Gateway-Secret`. `X-Mock-User-Id` is gone. Only `/health` and User Management's JWKS, which the gateway fetches directly, skip the secret.
-- **Ports.** Both are `expose:` only.
-- **Calls through the gateway.** Outgoing calls use the service token and are real in the compose file (`USE_MOCKS=false`): Map → User Management and User Management → Package Registry.
-- **Roles in the access token (grade 10).** Tokens carry `roles` (`["admin"]` for the global admin, `[]` otherwise), which the gateway forwards as `X-Auth-Roles`. The gateway's interim `GATEWAY_ADMIN_USER_IDS` bridge is no longer needed for the seeded admin.
-- **Live nearby users over SSE (grade 7).** `GET /api/v1/map/stream` goes through the gateway and pushes the caller's visible users whenever they change (`users`, `error` and `ping` events).
-- **Task controls (grade 8).** 5 s deadline (`504 TASK_TIMEOUT`) and 50 concurrent tasks (`503 TOO_MANY_CONCURRENT_TASKS`, `Retry-After: 1`) in both services. The SSE stream is exempt.
-
-**Verify** (after `docker compose up -d --wait`). The service tokens are the `MAP_SERVICE_TOKEN` and `BATTLE_SERVICE_TOKEN` values from `.env`:
-
-```sh
-set -a; . ./.env; set +a                       # loads the tokens the collections need
-npx newman run postman/user-management-service.postman_collection.json -e postman/local.postman_environment.json \
-  --env-var map_service_token=$MAP_SERVICE_TOKEN --env-var battle_service_token=$BATTLE_SERVICE_TOKEN
-npx newman run postman/map-service.postman_collection.json -e postman/local.postman_environment.json
-curl -N http://localhost:8080/api/v1/map/stream -H "Authorization: Bearer <access token from POST /api/v1/auth/login>"
-```
-
-## Lab 1 — Running the whole system
-
-All eight services are published on Docker Hub and started together by one Compose file. This section is the entry point for Lab 1. The owner sections below give per-service details.
-
-### Docker Hub images
-
-All images are public and pinned to an explicit version tag (never `latest`). These are the Lab 1 releases; the images the stack runs today are listed in [Lab 5 — Sharding and replication](#lab-5--sharding-and-replication), under **Docker Hub images**.
-
-| Service | Owner | Image | Port | Database | Lab 1 contract notes | Private repository |
-| --- | --- | --- | --- | --- | --- | --- |
-| Battle | Sava | [`ekkusuu/tamagotchi-battle-service:0.1.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) | 8081 | `battle_db` | [lab-1-contract.md](docs/lab-1-contract.md) | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
-| Tamagotchi | Sava | [`ekkusuu/tamagotchi-tamagotchi-service:0.1.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-tamagotchi-service) | 8082 | `tamagotchi_db` | [lab-1-contract.md](docs/lab-1-contract.md) | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) |
-| Guild | Vica | [`nikvnln/tamagotchi-guild-service:0.1.1`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service) | 8083 | `guild_db` | [lab-1-contract-vica.md](docs/lab-1-contract-vica.md) | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
-| Notification | Vica | [`nikvnln/tamagotchi-notification-service:0.1.1`](https://hub.docker.com/r/nikvnln/tamagotchi-notification-service) | 8084 | `notification_db` | [lab-1-contract-vica.md](docs/lab-1-contract-vica.md) | [vikanicologlo/notification-service](https://github.com/vikanicologlo/notification-service) |
-| User Management | Mădălina | [`madalina060504/tamagotchi-user-management-service:0.1.1`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service) | 8085 | `user_management_db` | [lab-1-contract-madalina.md](docs/lab-1-contract-madalina.md) | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) |
-| Map | Mădălina | [`madalina060504/tamagotchi-map-service:0.1.1`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) | 8086 | `map_db` (PostGIS) | [lab-1-contract-madalina.md](docs/lab-1-contract-madalina.md) | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
-| Monster Raid | Sabina | [`sabinapopescu/tamagotchi-monster-raid-service:0.1.2`](https://hub.docker.com/r/sabinapopescu/tamagotchi-monster-raid-service) | 8087 | `raid_db` | [lab-1-contract-sabina.md](docs/lab-1-contract-sabina.md) | [sabinapopescu/monster-raid-service](https://github.com/sabinapopescu/monster-raid-service) |
-| Package Registry | Sabina | [`sabinapopescu/tamagotchi-package-registry-service:0.1.0`](https://hub.docker.com/r/sabinapopescu/tamagotchi-package-registry-service) | 8088 | `registry_db` | [lab-1-contract-sabina.md](docs/lab-1-contract-sabina.md) | [sabinapopescu/package-registry-service](https://github.com/sabinapopescu/package-registry-service) |
-
-The database is the public image [`postgis/postgis:16-3.4`](https://hub.docker.com/r/postgis/postgis): one container serves all eight databases, and PostGIS is needed only by Map.
-
-### Requirements
-
-- **Docker:** Docker Desktop (macOS, or Windows with WSL 2) or Docker Engine with the Compose v2 plugin (`docker compose version`). Nothing else is needed: no Go, Node.js or database install, and no access to the private repositories.
-- **Free ports:** 5432 (Postgres, configurable with `POSTGRES_HOST_PORT` in `.env`) and 8081–8088.
-- **Resources:** about 2 GB of memory and about 4 GB of disk space for Docker. The four NestJS images and `postgis/postgis` are about 0.5–0.85 GB each. Internet access is needed for the first `docker compose up`.
-- **Apple Silicon:** Vica's images (Guild, Notification) and the database image `tamagotchi-postgres-ha` (from `0.6.1`) are multi-arch and run natively. The other ten custom images are published for amd64 only. Compose pins them to `platform: linux/amd64`, and Docker Desktop runs them through emulation (Rosetta). This is slower to start but needs no action.
-- **Passwords:** `.env` holds nine passwords (Postgres superuser plus one per service). Use letters, digits and underscores only, because they are put into SQL and connection URLs unencoded. `.env` is git-ignored; only `.env.example` with placeholders is committed.
-
-### Run
-
-```sh
-git clone https://github.com/MadalinaDev/tamagotchi-go-team-12.git
-cd tamagotchi-go-team-12
-cp .env.example .env          # replace every change_me
-docker compose up -d --wait   # pulls the images, creates the databases, starts all services
-docker compose ps             # every service with a healthcheck shows (healthy)
-```
-
-- **Startup order:** `postgres` starts first. On an empty `pgdata` volume, [`db/init/01-create-databases.sh`](db/init/01-create-databases.sh) creates the eight databases and their owners, and enables PostGIS in `map_db`. Services wait for Postgres to be healthy.
-- **Services:** each service applies its own migrations. With `SEED_ON_START=true`, a service seeds itself only while its tables are empty. Reference copies of every seed are in [`db/seed/`](db/seed), and [`db/seed.md`](db/seed.md) explains the mechanism.
-- **Data** is kept in the `pgdata` volume across `docker compose down` / `up`. `docker compose down -v` wipes it, and the next start re-creates and re-seeds everything.
-- **Mocks:** all services run with `AUTH_MODE=mock` and `USE_MOCKS=true`. Callers are selected with `X-Mock-User-Id`, internal routes need `X-Service-Name`, and cross-service calls go to mock clients that use the contract types and the shared test IDs.
-
-### Verify
-
-Every service has a Postman collection in [`postman/`](postman/), and [`postman/local.postman_environment.json`](postman/local.postman_environment.json) has the base URLs and shared test IDs. Import a collection with the environment, set its token variables (last column below) to the values from `.env`, and run it top to bottom in the Collection Runner. Or use Newman from the repository root; without the tokens, the internal requests answer `401`:
-
-```sh
-set -a; . ./.env; set +a                       # loads the tokens the collections need
-npx newman run postman/battle-service.postman_collection.json -e postman/local.postman_environment.json
-npx newman run postman/tamagotchi-service.postman_collection.json -e postman/local.postman_environment.json
-npx newman run postman/guild-service.postman_collection.json -e postman/local.postman_environment.json \
-  --env-var service_token=$GUILD_SERVICE_TOKEN
-npx newman run postman/notification-service.postman_collection.json -e postman/local.postman_environment.json \
-  --env-var service_token=$NOTIFICATION_SERVICE_TOKEN
-npx newman run postman/user-management-service.postman_collection.json -e postman/local.postman_environment.json \
-  --env-var map_service_token=$MAP_SERVICE_TOKEN --env-var battle_service_token=$BATTLE_SERVICE_TOKEN
-npx newman run postman/map-service.postman_collection.json -e postman/local.postman_environment.json
-npx newman run postman/package-registry-service.postman_collection.json -e postman/local.postman_environment.json \
-  --env-var service_token=$REGISTRY_SERVICE_TOKEN
-npx newman run postman/monster-raid-service.postman_collection.json -e postman/local.postman_environment.json \
-  --env-var service_token=$RAID_SERVICE_TOKEN
-```
-
-| Collection | Requests | Token variables, from `.env` |
-| --- | --- | --- |
-| battle-service | 14 | — |
-| tamagotchi-service | 14 | — |
-| guild-service | 42 | `service_token`: `GUILD_SERVICE_TOKEN` |
-| notification-service | 15 | `service_token`: `NOTIFICATION_SERVICE_TOKEN` |
-| user-management-service | 30 | `map_service_token`: `MAP_SERVICE_TOKEN`, `battle_service_token`: `BATTLE_SERVICE_TOKEN` |
-| map-service | 12 | — |
-| package-registry-service | 33 | `service_token`: `REGISTRY_SERVICE_TOKEN` |
-| monster-raid-service | 31 | `service_token`: `RAID_SERVICE_TOKEN` |
-
-Newman can report more requests than this: some collections also log in or poll from their scripts.
-
-Every request asserts its status, and many also check the body. The collections can be re-run on the same data. The [Lab 1 smoke workflow](.github/workflows/lab1-smoke.yml) starts the same stack in GitHub Actions and runs all eight collections with Newman.
-
-### Contract updates for Lab 1
-
-The Lab 0 contract above remains the target design. What Lab 1 implements, pins down or leaves out is recorded per owner, and those pages are the contract changes to review:
-
-- [Sava — Battle, Tamagotchi](docs/lab-1-contract.md)
-- [Vica — Guild, Notification](docs/lab-1-contract-vica.md)
-- [Mădălina — User Management, Map](docs/lab-1-contract-madalina.md)
-- [Sabina — Monster Raid, Package Registry](docs/lab-1-contract-sabina.md)
-
-The shared decisions are in the [Lab 1 conventions](docs/lab-1-conventions.md): ports, image names, environment variables, seed IDs and mocking rules. The main additions to the Lab 0 contract are:
-
-- `GET /health` on every service;
-- User Management's `POST /internal/v1/users/batch`;
-- Guild's REST chat route `POST /api/v1/guilds/{guild_id}/messages`;
-- the temporary `/internal/v1/dev/...` event routes.
-
-**Known deviations from the Lab 0 contract** (conventions §14; the owner sections below list the service-specific details):
-
-| Deviation | Services | Removed when |
-| --- | --- | --- |
-| `X-Mock-User-Id` / `X-Mock-Roles` instead of JWT validation via JWKS | all | Integration lab |
-| `X-Service-Name` instead of scoped service credentials on `/internal/v1` | all | Integration lab |
-| Other services replaced by `Mock<Name>Client` implementations with the contract types (`USE_MOCKS=true`) | all | Integration lab |
-| No RabbitMQ; events go through an `EventPublisher` that logs them (User Management and Map through an outbox) | all producers | Later lab |
-| Temporary `POST /internal/v1/dev/events` (Notification) and `POST /internal/v1/dev/raid-events` (Monster Raid) instead of queue consumers | Notification, Monster Raid | When RabbitMQ is added |
-| `Idempotency-Key` accepted but not enforced; business operation IDs still are | all except User Management and Map, which enforce it | Later lab |
-| WebSocket chat replaced by REST send and history; no leadership transfer | Guild | Later lab |
-| Combat engine, reservations and settlements not exposed yet (CRUD subset) | Battle, Tamagotchi | Later lab |
-| No timer workers or schedulers (lazy raid expiry, manual schedule activation), no attack rate limit, no staff/moderator endpoints | Monster Raid, Package Registry | Later lab |
-| Push sent synchronously through a logging Firebase mock; no delivery jobs or retries | Notification | Later lab |
-
-### Lab 1 grade mapping
-
-| Grade | Requirement | Where |
-| --- | --- | --- |
-| 2 | Two CRUD services per person, pushed to GitHub | Private repositories in the image table, linked as submodules under [`services/`](services/) |
-| 3 | Run instructions in the private READMEs | Each private README (run script, Docker, environment, tests) |
-| 4 | Postman collection per service in the CPR | [`postman/`](postman/) (8 collections plus the shared environment) |
-| 5 | Dockerised services in public Docker Hub repositories with version tags | Image table above |
-| 6 | Database in Docker with volumes; credentials not committed | `postgres` + `pgdata` volume in [docker-compose.yml](docker-compose.yml); [`.env.example`](.env.example) only |
-| 7 | Populate-if-empty seeds and one Compose file with images only, plus DB scripts in the CPR | [docker-compose.yml](docker-compose.yml) (no `build:`), [`db/init/`](db/init), [`db/seed/`](db/seed), [`db/seed.md`](db/seed.md) |
-| 8 | Unit tests with ≥80% coverage | Private READMEs state the command and the coverage number |
-| 9 | Mocks for the services each one depends on, with the contract types | `Mock<Name>Client` per dependency (conventions §7); listed in each contract note |
-| 10 | Contract updated where needed; Docker Hub links and run requirements in the CPR README | This section and the four contract notes |
-
-## Lab 1 — Running Sava's services
-
-Sava's Go services implement the independent **Lab 1 CRUD subset** following the [team Lab 1 conventions](docs/lab-1-conventions.md), with the implemented surface recorded in the [Lab 1 contract addendum](docs/lab-1-contract.md). The Lab 0 combat, JWT, reservations, settlement and messaging sections above remain a target design. `X-Mock-User-Id` selects a simulated caller and does not verify identity; internal routes require `X-Service-Name`. Real integration is not implemented.
-
-**Public Docker Hub images (public, versioned):**
-
-- [`ekkusuu/tamagotchi-battle-service:0.1.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) — REST on port 8081
-- [`ekkusuu/tamagotchi-tamagotchi-service:0.1.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-tamagotchi-service) — REST on port 8082
-
-**Requirements:** Docker Desktop (or Docker Engine + Compose v2), ports 8081–8082 free. Go is not required for the Compose path. Copy `.env.example` to `.env` and replace the placeholders with random passwords using letters, digits and underscores only (they are interpolated into SQL by `db/init`). Missing passwords stop Compose instead of silently using committed defaults. Service ports bind to localhost for this mock demo.
-
-**Run everything (images only, no `build:` directives):**
-
-```sh
-cp .env.example .env   # set all nine *_PASSWORD values
-docker compose up -d --wait
-```
-
-A single `postgres` container (PostGIS image) hosts all eight databases with one `pgdata` volume; `db/init/01-create-databases.sh` creates databases, owners and the Map PostGIS extension on first start. Data survives `docker compose down` / `up`; use `down -v` only to wipe everything. Each service applies its versioned migrations (`RUN_MIGRATIONS=true`) and seeds itself (`SEED_ON_START=true`) only when its tables are empty — Alice/Bob starters and one battle from the fixed convention IDs. Reference copies live in [`db/seed/`](db/seed); the mechanism is documented for Madalina's `db/seed.md`.
-
-**Verify:** Postman collections in [`postman/`](postman/) assert every response, including CRUD, pagination, stale versions, duplicate starters after deletion, internal Tamagotchi endpoints, invalid IDs, structured errors and mock authorization. Import `postman/local.postman_environment.json` (fixed seed IDs, per-service base URLs) and run top to bottom. GitHub Actions runs both collections with Newman against published images on every Compose-related PR.
-
-**Tests:** each private repo runs `go test ./...` (unit tests with in-memory stores, mock clients and sqlmock adapter tests, no external services needed). Real PostgreSQL integration tests run only against a disposable database whose name ends in `_test`. Per the updated rubric the 80% coverage gate and the run/test helper scripts were removed; see [audit evidence and remaining team work](docs/lab-1-audit.md).
-
-**Team deployment:** the common Compose file now runs all eight services; see [Lab 1 — Running the whole system](#lab-1--running-the-whole-system).
-
-## Lab 1 — Running User Management and Map
-
-Mădălina's NestJS + Prisma services follow the [team Lab 1 conventions](docs/lab-1-conventions.md). They implement the full Lab 0 contract for their endpoints, including wallet settlement rules and PostGIS proximity with one `UsersNearby` event per encounter. The [Lab 1 contract notes](docs/lab-1-contract-madalina.md) list what Lab 1 adds to or pins down in the contract: the new `POST /internal/v1/users/batch`, token claims, error codes and the Map decisions. `AUTH_MODE=mock` selects the caller with `X-Mock-User-Id` (and `X-Service-Name` on internal routes). User Management also issues real RS256 tokens (login, refresh, logout, JWKS), which it accepts next to the mock header.
-
-**Public Docker Hub images (public, versioned):**
-
-- [`madalina060504/tamagotchi-user-management-service:0.1.1`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service) — REST on port 8085
-- [`madalina060504/tamagotchi-map-service:0.1.1`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) — REST on port 8086
-
-`0.1.1` is the first release that follows the conventions (`DB_*`, `AUTH_MODE`, `USE_MOCKS`, `SEED_ON_START`). The earlier `0.1.0` images under other names predate them and are not used here.
-
-**Requirements:** Docker Desktop (on Windows with WSL 2) or Docker Engine + Compose v2, and ports 5432 and 8085–8086 free. Node.js is not needed for the Compose path. Both services run inside the shared stack started by `docker compose up -d --wait` above; `db/init` creates `user_management_db` and `map_db` (with PostGIS).
-
-**Data:** each container applies its Prisma migrations on start. User Management seeds Alice, Bob, Carol and admin (password `password123`), the Alice–Bob friendship, Carol's enemy marker on Bob and wallet balances, but only while its users table is empty. Map has nothing to seed because locations are live data. See [`db/seed.md`](db/seed.md).
-
-**Mocks (`USE_MOCKS=true`):** User Management replaces Package Registry (registrations and raid definitions consistent with the seed). Map replaces User Management (relationships and profiles consistent with the seed). Events go to a transactional outbox and are logged instead of published to RabbitMQ.
-
-**Verify:** import `postman/local.postman_environment.json` and run `postman/user-management-service.postman_collection.json` (30 requests) and `postman/map-service.postman_collection.json` (12 requests) top to bottom. Every request asserts its status and body, and both collections can run repeatedly against the same data. The Lab 1 smoke workflow runs them with Newman as well.
-
-**Differences from the conventions:** PostgreSQL-only storage (no `STORAGE=memory`), and `Idempotency-Key` is enforced on mutating routes as the contract requires. Both are listed in [section 14 of the conventions](docs/lab-1-conventions.md#14-known-deviations-from-the-lab-0-contract-in-lab-1). Private READMEs document the endpoints, configuration and error codes.
-
-## Lab 1 — Running Sabina's services
-
-Sabina's NestJS + Prisma services implement the **Lab 1 subset** of the [team Lab 1 conventions](docs/lab-1-conventions.md) (§13). The [Lab 1 contract notes](docs/lab-1-contract-sabina.md) list what differs from the Lab 0 contract above. `X-Mock-User-Id` selects a simulated caller (`X-Mock-Roles: admin` for a global admin); internal routes require `X-Service-Name`. Other services are mocked.
-
-**Public Docker Hub images (versioned):**
-
-- [`sabinapopescu/tamagotchi-monster-raid-service:0.1.2`](https://hub.docker.com/r/sabinapopescu/tamagotchi-monster-raid-service): REST on port 8087, database `raid_db` / `raid_user`
-- [`sabinapopescu/tamagotchi-package-registry-service:0.1.0`](https://hub.docker.com/r/sabinapopescu/tamagotchi-package-registry-service): REST on port 8088, database `registry_db` / `registry_user`
-
-**Requirements:** Docker Desktop (or Docker Engine + Compose v2), ports 8087–8088 free. Node.js is not required to run the images. Database passwords must use letters, digits and underscores only, as for the rest of the stack: the entrypoint puts them into `DATABASE_URL` without encoding.
-
-**Environment:** `PORT`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `RUN_MIGRATIONS=true` and `AUTH_MODE=mock`. The entrypoint builds `DATABASE_URL`, runs `prisma migrate deploy`, then starts the service as a non-root user. Neither service seeds data; the Postman collections create what they need.
-
-**Run with the team stack:** both services are in [docker-compose.yml](docker-compose.yml) (`monster-raid-service`, `package-registry-service`) on the shared `postgres` with `RAID_DB_PASSWORD` / `REGISTRY_DB_PASSWORD` from `.env`:
-
-```sh
-cp .env.example .env   # set all nine *_PASSWORD values
-docker compose up -d --wait
-```
-
-**Run standalone** (only these two services, each with its own Postgres):
-
-```sh
-docker network create tamagotchi-lab1
-docker run -d --name registry-db --network tamagotchi-lab1 -e POSTGRES_DB=registry_db \
-  -e POSTGRES_USER=registry_user -e POSTGRES_PASSWORD=<registry password> \
-  -v registry-pgdata:/var/lib/postgresql/data postgres:16
-docker run -d --name raid-db --network tamagotchi-lab1 -e POSTGRES_DB=raid_db \
-  -e POSTGRES_USER=raid_user -e POSTGRES_PASSWORD=<raid password> \
-  -v raid-pgdata:/var/lib/postgresql/data postgres:16
-
-docker run -d --name package-registry-service --network tamagotchi-lab1 -p 8088:8088 \
-  --restart on-failure -e PORT=8088 -e DB_HOST=registry-db -e DB_PORT=5432 \
-  -e DB_NAME=registry_db -e DB_USER=registry_user -e DB_PASSWORD=<registry password> \
-  -e RUN_MIGRATIONS=true -e AUTH_MODE=mock \
-  sabinapopescu/tamagotchi-package-registry-service:0.1.0
-docker run -d --name monster-raid-service --network tamagotchi-lab1 -p 8087:8087 \
-  --restart on-failure -e PORT=8087 -e DB_HOST=raid-db -e DB_PORT=5432 \
-  -e DB_NAME=raid_db -e DB_USER=raid_user -e DB_PASSWORD=<raid password> \
-  -e RUN_MIGRATIONS=true -e AUTH_MODE=mock \
-  sabinapopescu/tamagotchi-monster-raid-service:0.1.2
-```
-
-`--restart on-failure` retries while Postgres is still starting. Each service repository also ships a `docker-compose.yml` for running it with its own database.
-
-**Verify:** import [`postman/package-registry-service.postman_collection.json`](postman/package-registry-service.postman_collection.json) and [`postman/monster-raid-service.postman_collection.json`](postman/monster-raid-service.postman_collection.json) with `postman/local.postman_environment.json` (`registry_base_url`, `raid_base_url`) and run each top to bottom. Every endpoint has a request with an example body and status/shape assertions. The collections can be re-run on the same database. GitHub Actions (Lab 1 smoke) runs both with Newman against the published images, after the Map collection. Monster Raid has no RabbitMQ in Lab 1, so its first request creates a raid through the temporary `POST /internal/v1/dev/raid-events`.
-
-**Lab 1 deviations (Sabina's services):**
-
-| Deviation | Service | Removed when |
-| --- | --- | --- |
-| `X-Mock-User-Id` / `X-Mock-Roles` instead of JWT validation via JWKS | both | Integration lab |
-| `X-Service-Name` instead of scoped service credentials on `/internal/v1` | both | Integration lab |
-| `Idempotency-Key` accepted but not enforced (business operation ids still are) | both | Later lab |
-| No RabbitMQ or outbox; events are logged through `EventPublisher` | both | Later lab |
-| Other services replaced by mock clients with the contract types and shared test IDs | both | Integration lab |
-| Temporary `POST /internal/v1/dev/raid-events` instead of consuming `raid.scheduling.v1` | Monster Raid | When RabbitMQ is added |
-| No timer worker: an overdue raid fails lazily on the next request that loads it | Monster Raid | Later lab |
-| No `429` attack rate limit; no cancellation tombstones (`RaidCancellationRequested` not consumed); settlement retries only on the next request | Monster Raid | Later labs |
-| Staff/moderator endpoints skipped; the package developer is the only package staff | Package Registry | Later lab |
-| No persisted scheduler; schedules are activated only through `POST …/activate` | Package Registry | Later lab |
-
-## Lab 1 — Running Vica's services
-
-Vica's Go services implement the **Lab 1 subset** of the [team Lab 1 conventions](docs/lab-1-conventions.md) (§13). The [Lab 1 contract notes](docs/lab-1-contract-vica.md) list what differs from the Lab 0 contract above. `X-Mock-User-Id` selects a simulated caller; internal routes require `X-Service-Name`. With `USE_MOCKS=true`, User Management, Package Registry, Guild (for Notification) and Firebase are mocked; with `false`, real HTTP clients call the other services (Firebase stays a logging mock).
-
-**Public Docker Hub images (public, versioned, linux/amd64 and linux/arm64):**
-
-- [`nikvnln/tamagotchi-guild-service:0.1.1`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service): REST on port 8083, database `guild_db` / `guild_user`
-- [`nikvnln/tamagotchi-notification-service:0.1.1`](https://hub.docker.com/r/nikvnln/tamagotchi-notification-service): REST on port 8084, database `notification_db` / `notification_user`
-
-**Requirements:** Docker Desktop (or Docker Engine + Compose v2), ports 8083–8084 free (and 5432 for Postgres, or set `POSTGRES_HOST_PORT` in `.env`). Go is not required to run the images; Go 1.22+ only for `go run` from the private repositories. Database passwords: letters, digits and underscores.
-
-**Environment:** `PORT`, `STORAGE` (`memory` or `postgres`), `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE`, `RUN_MIGRATIONS`, `USE_MOCKS`, `AUTH_MODE=mock`, `SEED_ON_START`, plus `USER_MANAGEMENT_URL` / `REGISTRY_URL` (Guild) and `GUILD_URL` (Notification) for the real clients. With Postgres, each service applies its SQL migrations (golang-migrate, embedded in the binary) on start. `GET /health` reports readiness, and the images have a `HEALTHCHECK`.
-
-**Data:** with `SEED_ON_START=true`, and only while their tables are empty, Guild creates guild Founders `…00c1` (leader Alice, members Bob and Carol), and Notification puts Alice's friend request and battle challenge in Bob's inbox. Reference copies are [`db/seed/guild-service.sql`](db/seed/guild-service.sql) and [`db/seed/notification-service.sql`](db/seed/notification-service.sql).
-
-**Run with the team stack:** both services are in [docker-compose.yml](docker-compose.yml) (`guild-service`, `notification-service`) on the shared `postgres`, with `GUILD_DB_PASSWORD` / `NOTIFICATION_DB_PASSWORD` from `.env`:
-
-```sh
-cp .env.example .env   # set all nine *_PASSWORD values
-docker compose up -d --wait
-# or only these two: docker compose up -d --wait postgres guild-service notification-service
-```
-
-**Run standalone** (one service with its own Postgres):
-
-```sh
-docker network create tamagotchi-lab1
-docker run -d --name guild-db --network tamagotchi-lab1 -e POSTGRES_DB=guild_db \
-  -e POSTGRES_USER=guild_user -e POSTGRES_PASSWORD=<guild password> \
-  -v guild-pgdata:/var/lib/postgresql/data postgres:16
-docker run -d --name guild-service --network tamagotchi-lab1 -p 8083:8083 \
-  --restart on-failure -e PORT=8083 -e DB_HOST=guild-db -e DB_PORT=5432 \
-  -e DB_NAME=guild_db -e DB_USER=guild_user -e DB_PASSWORD=<guild password> \
-  -e STORAGE=postgres -e RUN_MIGRATIONS=true -e USE_MOCKS=true -e SEED_ON_START=true -e AUTH_MODE=mock \
-  nikvnln/tamagotchi-guild-service:0.1.1
-```
-
-Notification works the same way with `notification_db` / `notification_user`, port 8084 and `nikvnln/tamagotchi-notification-service:0.1.1`. Without any database: `docker run --rm -p 8083:8083 nikvnln/tamagotchi-guild-service:0.1.1` (`STORAGE=memory`). The private repositories have `run.sh` (`./run.sh`, `./run.sh test`, `./run.sh docker`) for running from source.
-
-**Tests:** `./run.sh test` in each private repository runs the unit tests with the race detector. The same repository suite runs against memory and, given a disposable `*_test` database, Postgres. Coverage of `internal/` is 97.0% (Guild) and 97.2% (Notification) with the Postgres suite; details are in the private READMEs.
-
-**Verify:** run [`postman/guild-service.postman_collection.json`](postman/guild-service.postman_collection.json) (31 requests) and [`postman/notification-service.postman_collection.json`](postman/notification-service.postman_collection.json) (12 requests) top to bottom, against the seeded data. Each collection carries its own `base_url`, `user_id` and `admin_id` variables, so they work with or without `postman/local.postman_environment.json`. Every request asserts its status. Both collections can be re-run on the same database: the Guild flow leaves Founders as seeded. Notification has no RabbitMQ in Lab 1, so its events arrive through the temporary `POST /internal/v1/dev/events`.
-
-**Lab 1 deviations (Vica's services):**
-
-| Deviation | Service | Removed when |
-| --- | --- | --- |
-| `X-Mock-User-Id` instead of JWT validation via JWKS | both | Integration lab |
-| `X-Service-Name` instead of scoped service credentials on `/internal/v1` | both | Integration lab |
-| `Idempotency-Key` accepted but not enforced (business keys still are) | both | Later lab |
-| Other services replaced by mock clients with the contract types and shared test IDs | both | Integration lab |
-| WebSocket chat and chat tickets replaced by REST `POST`/`GET /api/v1/guilds/{guild_id}/messages` | Guild | Later lab |
-| Leadership transfer not exposed; the leader can only disband | Guild | Later lab |
-| No RabbitMQ or outbox; `GuildInvited` is logged through `EventPublisher` | Guild | Later lab |
-| Temporary `POST /internal/v1/dev/events` instead of consuming `notification.events.v1` | Notification | When RabbitMQ is added |
-| Push sent synchronously through a logging Firebase mock; no delivery jobs, retries or invalid-token cleanup | Notification | Later lab |
-
-## Repository setup and Lab 0 checklist
-
-The common repository stores shared documentation, collaboration files and Git submodule pointers. Each private service repository stores that service's README and, in later labs, implementation.
-
-| Service path | Repository | Setup state |
-| --- | --- | --- |
-| `services/battle-service` | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) | Lab 1 CRUD implementation published; linked as submodule |
-| `services/tamagotchi-service` | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) | Lab 1 CRUD implementation published; linked as submodule |
-| `services/guild-service` | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) | Lab 2 implementation (`v0.3.0`, image `0.3.0`): gateway integration, WebSocket chat, task controls, CI; linked as submodule |
-| `services/notification-service` | [vikanicologlo/notification-service](https://github.com/vikanicologlo/notification-service) | Lab 2 implementation (`v0.3.0`, image `0.3.0`): gateway integration, task controls, CI; linked as submodule |
-| `services/user-management-service` | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) | Lab 1 implementation published (`v0.1.1`); linked as submodule |
-| `services/map-service` | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) | Lab 1 implementation published (`v0.1.1`); linked as submodule |
-| `services/monster-raid-service` | [sabinapopescu/monster-raid-service](https://github.com/sabinapopescu/monster-raid-service) | Lab 1 implementation published (image `0.1.2`); linked as submodule |
-| `services/package-registry-service` | [sabinapopescu/package-registry-service](https://github.com/sabinapopescu/package-registry-service) | Lab 1 implementation published (image `0.1.0`); linked as submodule |
-| `services/gateway-service` | [MadalinaDev/gateway-service](https://github.com/MadalinaDev/gateway-service) | Lab 2: repository set up (README, PR template, PR policy, `main`/`dev`); professor and all teammates invited; linked as submodule |
-| `services/service-discovery` | [MadalinaDev/service-discovery](https://github.com/MadalinaDev/service-discovery) | Lab 3: README, PR policy and CI (tests on PRs, image on merge to `main`); professor and all teammates invited; linked as submodule |
-| `services/message-broker` | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) | Lab 4: README, PR policy and CI (generated gRPC code, lint and tests on PRs, image on merge to `main`); all teammates invited; linked as submodule |
-| `services/etl-service` | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) | Lab 5: README, PR policy and CI (lint, unit and Postgres integration tests on PRs, image on merge to `main`); professors and all teammates invited; linked as submodule |
-
-Do not add fake submodules or copy private source into public folders. A real submodule needs a remote URL and an existing commit. To add one from the common repo after the service owner has pushed its README:
-
-```sh
-git switch dev
-git pull --ff-only
-git switch -c chore/lab-0/link-my-services
-git submodule add https://github.com/OWNER/SERVICE.git services/SERVICE
-git add .gitmodules services/SERVICE
-git commit -m "chore(submodules): link my service repository"
-git push -u origin chore/lab-0/link-my-services
-# Open a PR into dev.
-```
-
-Clone the public repo normally to read the design. Initialize only the private submodules you can access: `git submodule update --init services/battle-service`. A full recursive clone needs access to all eight private repositories; teammates are intentionally not granted that access. Submodules pin commits, not the latest remote branch; submit a new pointer update after service changes.
+## Contribution workflow
+
+This section defines the team policy. **Documented rules are not proof that GitHub enforcement is enabled**; owner actions are tracked in [the setup checklist](docs/lab-0-checklist.md).
+
+- `main`: presentation-ready milestones. `dev`: integration. Both are permanent.
+- Create task branches from updated `dev`: `<type>/<short-kebab-description>` with an optional `lab-<number>/` segment (for example `<type>/lab-0/<short-kebab-description>`), where type is `feat`, `fix`, `docs`, `test`, `refactor` or `chore`.
+- Use Conventional Commits: `docs(battle): define combat contracts`, `chore(submodules): link tamagotchi service`. Write your own contributions from your own account; review shared contracts with the service owners.
+- Task PRs target `dev`, use the [PR template](.github/pull_request_template.md), pass **PR policy**, and receive **one teammate approval** on the latest changes. Resolve review discussions before merging. Any changed cross-service contract needs review by an affected owner.
+- Squash task PRs into `dev`, then delete the task branch. Release PRs go **`dev` → `main` using a merge commit**, preserving the shared ancestry of the long-lived branches. Do not squash/rebase repeated releases between those branches.
+- Protect `main` and `dev`: require PRs, one approval, dismiss stale approvals, resolve conversations and require the `PR policy` check. Block force pushes/deletion. Do not require linear history on `main`, because milestone merges use merge commits. Avoid administrator bypass.
+- Bootstrap exception: an empty repository needs one initial setup commit to establish `main`/`dev`. Any subsequent unreviewed bootstrap merge must be explicitly recorded in the PR; it is not the normal contribution workflow.
+- PR title: `<type>(<scope>): <imperative summary>`. Description: **Summary**, **Verification**, **Contract impact**, **Checklist**. Explain checks performed; do not claim tests ran when only docs changed.
+- This repository's CI runs **PR policy** on every pull request into `main` or `dev`, and the [smoke test](.github/workflows/lab1-smoke.yml) on changes to Compose, the databases, monitoring or Postman. During implementation, target **80% line coverage for business logic**, plus mandatory tests for wallet/pet settlement, authorization, concurrency and failure recovery even if coverage already passes. Each service configures its own test runner and measures coverage locally/CI.
+- Tag milestones on `main`: `v0.1.0` for Lab 0, `v0.2.0` for the next pre-1.0 milestone; patch versions for compatible fixes. A public stable API reaches `v1.0.0`; breaking changes after that increase major. Tags represent completed milestones, not unreviewed drafts.
+- Keep secrets, `.env`, Firebase service-account keys and dependencies out of Git. Use placeholders in `.env.example`. Individual repos must apply their own `.gitignore` because the parent repo's ignore file does not govern submodule contents.
+
+Private service repositories admit the professor(s), not teammates, as required by the lab. The exceptions are `gateway-service`, `service-discovery`, `message-broker` and `etl-service`, which the whole team works on. Peer review of shared contracts happens in this public repo; the private owner applies the agreed contract in their own README. Do not require an unavailable teammate approval in private repo settings.
+
+<a id="repository-setup-and-lab-0-checklist"></a>
+
+### Repositories and submodules
+
+This repository stores shared documentation, the Compose setup and Git submodule pointers. Each service's source and README are in its own private repository.
+
+| Service path | Repository |
+| --- | --- |
+| `services/battle-service` | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
+| `services/tamagotchi-service` | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) |
+| `services/guild-service` | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
+| `services/notification-service` | [vikanicologlo/notification-service](https://github.com/vikanicologlo/notification-service) |
+| `services/user-management-service` | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) |
+| `services/map-service` | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
+| `services/monster-raid-service` | [sabinapopescu/monster-raid-service](https://github.com/sabinapopescu/monster-raid-service) |
+| `services/package-registry-service` | [sabinapopescu/package-registry-service](https://github.com/sabinapopescu/package-registry-service) |
+| `services/gateway-service` | [MadalinaDev/gateway-service](https://github.com/MadalinaDev/gateway-service) |
+| `services/service-discovery` | [MadalinaDev/service-discovery](https://github.com/MadalinaDev/service-discovery) |
+| `services/message-broker` | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) |
+| `services/etl-service` | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) |
+
+Initialize only the private submodules you can access, for example `git submodule update --init services/battle-service` (see [services/README.md](services/README.md)). Submodules pin commits, not the latest remote branch; submit a new pointer update after service changes.
 
 ### Project board
 
-**Owner action: Mădălina will create/link the Project.** The current contributor token lacks Project permissions, and the team chose owner setup. See [the task backlog](docs/backlog.md) and [remaining setup actions](docs/lab-0-checklist.md). Add the Project URL here after linking it. A Markdown checklist alone does **not** meet the grade-9 GitHub Project requirement.
+Work is tracked in [repository issues](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues); the initial backlog is in [docs/backlog.md](docs/backlog.md). This repository records no GitHub Project URL.
 
-[Twelve repository issues](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues) are ready to add to the board: seven remaining Lab 0 coordination/setup tasks and five future implementation planning tasks. Project creation is tracked in [#3](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/3); branch protection in [#2](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/2).
+## Lab history
 
-### Grade mapping
-
-| Grade | Requirement | Evidence / remaining action |
-| --- | --- | --- |
-| 2 | Four-person team + Team Definition Excel | Team listed above; team must confirm Excel |
-| 3 | One common public repository | This repository |
-| 4 | Service boundaries + architecture diagram | This README |
-| 5 | Two languages, technologies, communication and rationale | This README |
-| 6 | Data management and complete request/response contracts | This README; review proposed rules with all owners |
-| 7 | Configure/document GitHub contribution workflow | Policy and PR files included; verify owner-only protection settings |
-| 8 | Private service repos, professor access, real submodules | Repository table; invitations and pending submodules need completion |
-| 9 | Linked GitHub Project | Pending creation/link verification |
-| 10 | Relevant contracts in every private README | Owners copy agreed service schemas, APIs, events, dependency contracts and common conventions |
-
-The lab allocates **one week**. Register the presentation slot in the professor's Teams Excel before it closes at **08:00 on presentation day**; the PDF does not provide the sheet link or an exact team-specific presentation date. Professor invitations and Excel entries are team actions, not inferred as completed by repository setup.
+- [docs/lab-history.md](docs/lab-history.md): what each lab added, with the run instructions, image tables and grade mappings of its time.
+- [docs/README.md](docs/README.md): an index of `docs/`, saying which files describe the current system.
