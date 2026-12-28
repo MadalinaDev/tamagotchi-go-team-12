@@ -34,7 +34,7 @@ This page is the team contract: what changed, and what it means for every servic
 | `warehouse` | `postgres:16.14-alpine` | 5434 → 5432 | The data warehouse |
 | `etl-service` | `madalina060504/tamagotchi-etl-service:0.6.0` | 8091 | The ETL job and its API |
 
-The gateway, message broker, User Management, Map, Guild, Notification, Battle and Tamagotchi are `0.6.0`; Monster Raid and Package Registry are `0.6.1`. Every other image is unchanged (`0.5.0`).
+The gateway, message broker, User Management, Map, Guild, Notification and Tamagotchi are `0.6.0`; Battle, Monster Raid and Package Registry are `0.6.1`. Every other image is unchanged (`0.5.0`).
 
 ## 3. The database cluster: replication and failover (grade 5)
 
