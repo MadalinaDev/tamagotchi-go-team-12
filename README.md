@@ -450,11 +450,11 @@ curl http://localhost:8089/v1/services        # replicas with grpc_port and topi
 ```sh
 curl -s localhost:8008/cluster                     # members, roles, lag
 docker compose exec pg-1 /opt/patroni/bin/patronictl -c /etc/patroni/patroni.yml list
-docker compose exec pg-1 /opt/patroni/bin/patronictl -c /etc/patroni/patroni.yml switchover --leader pg-1 --candidate pg-2 --force
+docker compose exec pg-1 /opt/patroni/bin/patronictl -c /etc/patroni/patroni.yml switchover --leader pg-1 --force
 docker compose stop <leader>                       # failover: a replica takes over in about 2 s
 ```
 
-The `switchover` line assumes `pg-1` is the leader. Measured on the full stack ([Lab 5 conventions](docs/lab-5-conventions.md), section 3): a stopped leader is replaced in about 2 s, and a crashed one in about 22 s (the lock has to expire). No acknowledged write was lost, and the old leader rejoins as a replica.
+The `switchover` line assumes `pg-1` is the leader (see `list`) and hands over to the synchronous standby; Patroni refuses any other candidate. Measured on the full stack ([Lab 5 conventions](docs/lab-5-conventions.md), section 3): a stopped leader is replaced in about 2 s, and a crashed one in about 22 s (the lock has to expire). No acknowledged write was lost, and the old leader rejoins as a replica.
 
 ## Communication contract
 
