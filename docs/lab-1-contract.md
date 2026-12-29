@@ -71,4 +71,4 @@ Unique starter issuance is tracked separately from live pets. Creating the pet a
 
 ## Team integration status
 
-The common Compose file runs Sava's two versioned images together with the other six services on the shared postgres host; see [Lab 1 — Running the whole system](../README.md#lab-1--running-the-whole-system).
+The common Compose file runs Sava's two versioned images together with the other six services on the shared postgres host; see [Lab 1 — Running the whole system](lab-history.md#lab-1--running-the-whole-system).
