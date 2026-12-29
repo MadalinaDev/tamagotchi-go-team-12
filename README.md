@@ -670,7 +670,7 @@ Lab 5 adds the data layer. The team contract is [docs/lab-5-conventions.md](docs
 - **The cache:** `cache-1`, `cache-2`, `cache-3` (Redis 7.4).
 - **The warehouse:** `warehouse` (Postgres 16, port 5434).
 - **The ETL service:** `etl-service` (`madalina060504/tamagotchi-etl-service:0.6.0`, port 8091).
-- **New versions:** the gateway, the message broker, User Management, Map, Guild, Notification, Battle and Tamagotchi are `0.6.0`; Monster Raid and Package Registry are `0.6.1`. The other images are unchanged.
+- **New versions:** the gateway, the message broker, User Management, Map, Guild, Notification and Tamagotchi are `0.6.0`; Battle, Monster Raid and Package Registry are `0.6.1`. The other images are unchanged.
 - **During a database failover** User Management, Map, Monster Raid, Package Registry, Guild, Notification, Battle and Tamagotchi answer `503 DEPENDENCY_UNAVAILABLE` with `Retry-After: 2` while their database is unreachable (conventions section 3.3), which the broker does not count against the replica.
 
 **Docker Hub images** (everything the stack runs). Every image is public and pinned to a version, and each one's `latest` is the same build.
@@ -684,7 +684,7 @@ Lab 5 adds the data layer. The team contract is [docs/lab-5-conventions.md](docs
 | Map | Mădălina | [`madalina060504/tamagotchi-map-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
 | ETL service | Mădălina | [`madalina060504/tamagotchi-etl-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-etl-service) | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) |
 | Database nodes `pg-1..3` (Postgres + PostGIS + Patroni) | Mădălina | [`madalina060504/tamagotchi-postgres-ha:0.6.1`](https://hub.docker.com/r/madalina060504/tamagotchi-postgres-ha) | this repository, [db/ha](db/ha) |
-| Battle | Sava | [`ekkusuu/tamagotchi-battle-service:0.6.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
+| Battle | Sava | [`ekkusuu/tamagotchi-battle-service:0.6.1`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
 | Tamagotchi | Sava | [`ekkusuu/tamagotchi-tamagotchi-service:0.6.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-tamagotchi-service) | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) |
 | Guild | Vica | [`nikvnln/tamagotchi-guild-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service) | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
 | Notification | Vica | [`nikvnln/tamagotchi-notification-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-notification-service) | [vikanicologlo/notification-service](https://github.com/vikanicologlo/notification-service) |

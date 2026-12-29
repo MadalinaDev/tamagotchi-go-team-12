@@ -370,7 +370,8 @@ services:
     # ServiceEndpoint on 9081 and publishes battle.finished on the broker.
     # 0.6.0 (Lab 5, docs/lab-5-contract-sava.md): during a database failover it
     # answers 503 DEPENDENCY_UNAVAILABLE + Retry-After instead of 500.
-    image: ekkusuu/tamagotchi-battle-service:0.6.0
+    # 0.6.1: a battle whose loser has 0 coins completes (#90).
+    image: ekkusuu/tamagotchi-battle-service:0.6.1
     # Published for amd64 only; runs emulated on Apple Silicon.
     platform: linux/amd64
     # Lab 3: timeouts, expiry and preparation are claimed in the
