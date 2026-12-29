@@ -536,9 +536,9 @@ grade9 = folder(
                 "  pm.expect(saga.type).to.eql('account-deletion');",
                 "  pm.expect(saga.subject).to.eql(pm.collectionVariables.get('doomed_id'));",
                 "  pm.expect(saga.steps.map((s) => s.name)).to.eql(['deactivate-account', "
-                "'hide-from-map', 'erase-account', 'purge-map-data']);",
+                "'hide-from-map', 'erase-account', 'purge-map-data', 'leave-guilds']);",
                 "  pm.expect(saga.steps.map((s) => s.kind)).to.eql(['compensatable', "
-                "'compensatable', 'pivot', 'retriable']);",
+                "'compensatable', 'pivot', 'retriable', 'retriable']);",
                 "});",
                 "pm.test('Location: /api/v1/sagas/{id}', () => "
                 "pm.expect(pm.response.headers.get('Location')).to.eql(`/api/v1/sagas/${saga.saga_id}`));",
