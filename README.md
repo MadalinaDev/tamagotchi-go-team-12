@@ -839,7 +839,6 @@ Notification still accepts `POST /internal/v1/dev/events` with the same envelope
 
 The contract above includes parts that the lab notes record as missing, with no later note saying they were added:
 
-- Guild leadership transfer, `POST /api/v1/guilds/{guild_id}/leadership` ([Guild notes](docs/lab-1-contract-vica.md)).
 - Package staff and moderator endpoints; the package developer is the only package staff ([Package Registry notes](docs/lab-1-contract-sabina.md)).
 - The raid attack limit of one per second (`429`) ([Monster Raid notes](docs/lab-1-contract-sabina.md)).
 - The persisted raid scheduler: a schedule is activated with `POST …/activate` ([Package Registry notes](docs/lab-1-contract-sabina.md)).
@@ -913,7 +912,7 @@ Every 60 s the ETL service reads every service database from a replica, as the r
 
 ### Account-deletion saga
 
-`DELETE /api/v1/users/me` changes two databases, so it runs as a saga coordinated by the message broker instead of a two-phase commit. Steps: `deactivate-account` (User Management), `hide-from-map` (Map), `erase-account` (User Management, the pivot) and `purge-map-data` (Map). A step refused before the pivot is compensated in reverse order; after it, the last step is retried until it succeeds ([protocol](docs/lab-5-conventions.md#6-distributed-transactions-the-account-deletion-saga-grades-8-and-9)). The sequence diagram is below the data formats.
+`DELETE /api/v1/users/me` changes two databases, so it runs as a saga coordinated by the message broker instead of a two-phase commit. Steps: `deactivate-account` (User Management), `hide-from-map` (Map), `erase-account` (User Management, the pivot), `purge-map-data` (Map) and `leave-guilds` (Guild). A step refused before the pivot is compensated in reverse order; after it, the remaining steps are retried until they succeed ([protocol](docs/lab-5-conventions.md#6-distributed-transactions-the-account-deletion-saga-grades-8-and-9)). The sequence diagram is below the data formats.
 
 ### Endpoints of the data layer
 
@@ -931,6 +930,7 @@ The data formats follow the table.
 | Broker | `POST /v1/sagas`, `GET /v1/sagas`, `GET /v1/sagas/{id}` | the gateway, the operator | Start, list and read sagas |
 | User Management | `POST /internal/v1/sagas/account-deletion/{user_id}/deactivate`, `/reactivate`, `/erase` | the broker only | Saga steps: `{"user_id", "saga_id", "step", "status", "changed", "removed"}` |
 | Map | `POST /internal/v1/sagas/account-deletion/{user_id}/hide`, `/unhide`, `/purge` | the broker only | Saga steps: `{"user_id", "saga_id", "step", "hidden", "changed", "removed"}` |
+| Guild | `POST /internal/v1/sagas/account-deletion/{user_id}/leave-guilds` | the broker only | Saga step: `{"user_id", "saga_id", "step", "changed", "guild_id", "was_leader", "new_leader_id", "disbanded", "cancelled_invites"}` |
 | ETL | `GET /status`, `/metrics`, `/v1/runs`, `/v1/runs/{id}`, `/v1/warehouse` | anyone | The schedule, the runs (rows read and loaded, errors), the warehouse's tables |
 | ETL | `POST /v1/runs`, `GET /v1/reports`, `GET /v1/reports/{name}` | `Bearer ETL_ADMIN_TOKEN` | Run now; analytics: `daily-activity`, `players`, `packages`, `raids`, `notifications`, `guilds`, `map` |
 
@@ -968,7 +968,7 @@ The data formats follow the table.
 | Field | Values |
 | --- | --- |
 | `status` | `running`, `compensating`, `completed`, `compensated` (every completed step undone) or `failed` (needs an operator) |
-| `steps[]` | four steps: `deactivate-account`, `hide-from-map`, `erase-account`, `purge-map-data` |
+| `steps[]` | five steps: `deactivate-account`, `hide-from-map`, `erase-account`, `purge-map-data`, `leave-guilds` |
 | `steps[].kind` | `compensatable`, `pivot` or `retriable` |
 | `steps[].status` | `pending`, `running`, `succeeded`, `failed`, `compensating` or `compensated` |
 
@@ -1001,7 +1001,16 @@ Map's answer (`hide`, `unhide`, `purge`):
  "step": "purge", "hidden": true, "changed": true, "removed": {"locations": 1, "proximity_pairs": 2}}
 ```
 
+Guild's answer (`leave-guilds`, no compensation):
+
+```json
+{"user_id": "3f1c9a52-8a8e-4f0e-9a51-2c4b7d0e6a10", "saga_id": "6d1f6c8e-2b7a-4c55-9a51-0f3e2d1c0b9a",
+ "step": "leave-guilds", "changed": true, "guild_id": "8cd8ea0f-3538-4cfc-9145-35a5a8a30c79",
+ "was_leader": true, "new_leader_id": "00000000-0000-4000-8000-000000000002", "disbanded": false, "cancelled_invites": 0}
+```
+
 - `changed: false` means the step had already been applied.
+- Guild refuses with `403 SAGA_PARTICIPANT_ONLY`, `422 SUBJECT_MISMATCH` or `422 NO_COMPENSATION`.
 - Refusals are `404 USER_NOT_FOUND`, `409 ACCOUNT_DELETED` or `409 ACCOUNT_ACTIVE`, and `422 SUBJECT_MISMATCH`.
 </details>
 
@@ -1102,6 +1111,7 @@ sequenceDiagram
     participant MB as Broker (coordinator)
     participant UM as User Management
     participant M as Map
+    participant G as Guild
     C->>GW: DELETE /api/v1/users/me
     GW->>MB: POST /v1/sagas {type: account-deletion}
     MB-->>GW: 202 saga (stored in SQLite first)
@@ -1111,6 +1121,7 @@ sequenceDiagram
     MB->>M: hide (on nobody's map)
     MB->>UM: erase (pivot: personal data overwritten)
     MB->>M: purge (retried until it succeeds)
+    MB->>G: leave-guilds (retried; a leader hands over, an empty guild is disbanded)
     Note over MB,M: a step refused before the pivot is undone in reverse: unhide, reactivate
 ```
 
