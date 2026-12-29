@@ -79,8 +79,9 @@ services:
     restart: unless-stopped
 
   pg-1: &pg-node
-    # Postgres 16 + PostGIS + Patroni, built from db/ha in this repository.
-    image: madalina060504/tamagotchi-postgres-ha:0.6.0
+    # Postgres 16 + PostGIS + Patroni, built from db/ha in this repository. Multi-arch since
+    # 0.6.1 (linux/amd64 and linux/arm64), so it needs no platform pin.
+    image: madalina060504/tamagotchi-postgres-ha:0.6.1
     # Time for Patroni to stop Postgres cleanly and hand the leader lock to a replica.
     stop_grace_period: 30s
     depends_on:
@@ -135,7 +136,7 @@ services:
       - pg-2
       - pg-3
     volumes:
-      - ./db/ha/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./db/ha/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro,z
     ports:
       # Published so services can also be run locally with DB_HOST=localhost.
       - "${POSTGRES_HOST_PORT:-5432}:5432"
@@ -193,7 +194,9 @@ services:
       WAREHOUSE_READER_PASSWORD: ${WAREHOUSE_READER_PASSWORD:?set WAREHOUSE_READER_PASSWORD in .env}
     volumes:
       - warehouse-data:/var/lib/postgresql/data
-      - ./db/warehouse:/docker-entrypoint-initdb.d:ro
+      # z (here and on the other project files): SELinux hosts such as Fedora relabel the
+      # files so that containers may read them; everywhere else it does nothing.
+      - ./db/warehouse:/docker-entrypoint-initdb.d:ro,z
     ports:
       # Published for the demo: psql -h localhost -p 5434 -U warehouse warehouse
       - "5434:5432"
@@ -369,7 +372,8 @@ services:
     # ServiceEndpoint on 9081 and publishes battle.finished on the broker.
     # 0.6.0 (Lab 5, docs/lab-5-contract-sava.md): during a database failover it
     # answers 503 DEPENDENCY_UNAVAILABLE + Retry-After instead of 500.
-    image: ekkusuu/tamagotchi-battle-service:0.6.0
+    # 0.6.1: a battle whose loser has 0 coins completes (#90).
+    image: ekkusuu/tamagotchi-battle-service:0.6.1
     # Published for amd64 only; runs emulated on Apple Silicon.
     platform: linux/amd64
     # Lab 3: timeouts, expiry and preparation are claimed in the
@@ -723,7 +727,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=2d
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
     ports:
       - "9090:9090"
     restart: unless-stopped
@@ -745,12 +749,16 @@ services:
     environment:
       COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-tamagotchi-go}
     volumes:
-      - ./monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      - ./monitoring/config.alloy:/etc/alloy/config.alloy:ro,z
       # Where Alloy remembers how far it read each container's logs, so a
       # recreated Alloy does not send them all again.
       - alloy-data:/var/lib/alloy/data
       # Reads the containers' logs through the Docker API (Docker Desktop too).
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    # SELinux forbids containers the Docker socket, and the socket must not be relabelled:
+    # this turns the label check off for this container only.
+    security_opt:
+      - label=disable
     depends_on:
       - loki
     restart: unless-stopped
@@ -766,8 +774,8 @@ services:
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/tamagotchi-go.json
     volumes:
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro,z
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro,z
     depends_on:
       - prometheus
       - loki

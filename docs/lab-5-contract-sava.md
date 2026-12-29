@@ -15,6 +15,8 @@ CI publishes the `0.6.0` images from those commits, and the submodules point to 
 
 `0.5.1` (Battle and Tamagotchi #6, Lab 4) came in between. It fixed the occasional heartbeat `EOF` to Service Discovery: the Discovery client opens a new connection for every call. `0.6.0` includes it.
 
+**Battle `0.6.1`** (#8, `1a966b9`) fixes [#90](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/90). User Management omits zero-amount wallet entries, so a loser with 0 coins has no debit entry. Battle now requires only the winner's entry; before, such a battle stayed `settling` and blocked both players. Stuck battles complete on their next retry. The submodule and Compose use `0.6.1`.
+
 ## What changed
 
 | | Battle | Tamagotchi |

@@ -28,13 +28,13 @@ This page is the team contract: what changed, and what it means for every servic
 | Compose service | Image | Ports | What |
 | --- | --- | --- | --- |
 | `etcd` | `quay.io/coreos/etcd:v3.5.17` | 2379 (internal) | Patroni's leader lock and settings |
-| `pg-1`, `pg-2`, `pg-3` | `madalina060504/tamagotchi-postgres-ha:0.6.0` (Postgres 16 + PostGIS + Patroni, built from [db/ha](../db/ha)) | 5432, 8008 (internal) | The database cluster |
+| `pg-1`, `pg-2`, `pg-3` | `madalina060504/tamagotchi-postgres-ha:0.6.1` (Postgres 16 + PostGIS + Patroni, built from [db/ha](../db/ha); linux/amd64 and linux/arm64) | 5432, 8008 (internal) | The database cluster |
 | `postgres` | `haproxy:3.0.5-alpine` | **5432** leader, **5433** replicas, 7000 stats page, 8008 Patroni API | The database router; the old hostname |
 | `cache-1`, `cache-2`, `cache-3` | `redis:7.4.1-alpine` | 6379 (internal) | The sharded cache |
 | `warehouse` | `postgres:16.14-alpine` | 5434 → 5432 | The data warehouse |
 | `etl-service` | `madalina060504/tamagotchi-etl-service:0.6.0` | 8091 | The ETL job and its API |
 
-The gateway, message broker, User Management, Map, Guild, Notification, Battle and Tamagotchi are `0.6.0`; Monster Raid and Package Registry are `0.6.1`. Every other image is unchanged (`0.5.0`).
+The gateway, message broker, User Management, Map, Guild, Notification and Tamagotchi are `0.6.0`; Battle, Monster Raid and Package Registry are `0.6.1`. Every other image is unchanged (`0.5.0`).
 
 ## 3. The database cluster: replication and failover (grade 5)
 
@@ -126,7 +126,7 @@ Every cached answer's key carries the generation of its service (`gen:<service>`
 | --- | --- | --- |
 | `auth:token:<sha256>` | until the token expires, at most 300 s | A verified JWT: its signature, issuer, audience and expiry aren't checked again |
 | `auth:jwks` | 300 s | User Management's public keys, shared by every gateway instance (an unknown key ID still fetches fresh keys) |
-| `auth:revoked:<user id>` | 24 h | Set by the broker while that account is being deleted: the gateway answers `401 ACCOUNT_DISABLED` |
+| `auth:revoked:<user id>` | 24 h | Set by the broker while that account is being deleted: the gateway answers `401 ACCOUNT_DISABLED`. Redis is not persistent, so the broker writes it again every 5 s (`SAGA_LOCKOUT_REFRESH_MS`) from its saga file, for every deletion past `deactivate-account` and not compensated; a cache flush or a restarted shard lifts it for a few seconds at most ([#91](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/91)) |
 
 ### 4.5 Between services
 
@@ -201,6 +201,7 @@ A **saga** runs one local transaction per service, in order. If a step fails for
 | 2 | `hide-from-map` | Map | The user is on nobody's map and can't send locations; their proximity pairs are re-armed | `unhide` | compensatable |
 | 3 | `erase-account` | User Management | Personal data overwritten (username, email, display name, password), friendships, enemy markers and sessions deleted. The anonymous row stays, because the wallet ledger refers to it | — | **pivot** |
 | 4 | `purge-map-data` | Map | The location and proximity pairs deleted; a tombstone keeps the user hidden | — | retriable |
+| 5 | `leave-guilds` | Guild | Pending invites to the user cancelled, membership deleted. A leader is succeeded by the senior officer, else the longest-standing member (ties by user id); a guild left empty is disbanded ([#94](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/94)) | — | retriable |
 
 **How a step ends:**
 - *Compensatable* steps are undone when a later step fails, until the pivot succeeds.
@@ -295,7 +296,7 @@ The gateway and the broker get `CACHE_NODES` from the same anchor. Their tuning 
 
 - **Mădălina:** everything above. That covers the gateway, the broker, User Management, Map, the ETL service, the database image, Compose, monitoring, Postman and the diagrams.
 - **Sabina:** Monster Raid and Package Registry `0.6.1` follow the recommendation below ([lab-5-contract-sabina.md](lab-5-contract-sabina.md)); their schemas keep the columns of section 5.1.
-- **Vica:** Guild and Notification `0.6.0` follow the recommendation below ([lab-5-contract-vica.md](lab-5-contract-vica.md)); their schemas keep the columns of section 5.1.
+- **Vica:** Guild `0.6.1` and Notification `0.6.0` follow the recommendation below ([lab-5-contract-vica.md](lab-5-contract-vica.md)); their schemas keep the columns of section 5.1.
 - **Sava:** Battle and Tamagotchi `0.6.0` follow the recommendation below ([lab-5-contract-sava.md](lab-5-contract-sava.md)); their schemas keep the columns of section 5.1.
 - **Everyone else:** no change is required, and the images stay `0.5.0`.
   - *Recommended:* answer `503 DEPENDENCY_UNAVAILABLE` with `Retry-After` when the database can't be reached, so a database failover doesn't get your replicas evicted (section 7).
