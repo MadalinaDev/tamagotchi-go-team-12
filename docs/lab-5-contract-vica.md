@@ -27,6 +27,15 @@ During a failover, queries fail for a few seconds. In the run below this lasted 
 
 **Why it matters (conventions section 7).** The broker does not count a `503 DEPENDENCY_UNAVAILABLE` against the replica's breaker; it only reroutes it. With `500` it opened the breakers, evicted every replica through Service Discovery, and the 30 s quarantine kept the service away long after the database was back.
 
+## Guild 0.6.1: deleted accounts leave their guild
+
+Fixes [#94](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/94): an erased leader stayed the guild's sole leader, so nobody could manage it.
+
+- **Saga step.** Guild is the fifth participant of the account-deletion saga (conventions, section 6.2): `POST /internal/v1/sagas/account-deletion/{user_id}/leave-guilds`, retriable, after `erase-account`. It cancels the user's pending invites and deletes the membership in one transaction. A leader is succeeded by the senior officer, else the longest-standing member (ties by user id); an empty guild is disbanded and its chat sockets are closed.
+- **Protocol.** Only `X-Service-Name: message-broker`, otherwise `403 SAGA_PARTICIPANT_ONLY`; a body subject other than the path's is `422 SUBJECT_MISMATCH`; there is no compensation (`422 NO_COMPENSATION`). Repeating the step answers `200` with `changed: false`.
+- **Leadership transfer.** `POST /api/v1/guilds/{guild_id}/leadership` `{new_leader_id}` (leader only) is now implemented: the new leader must be a member, the old leader becomes an officer.
+- Needs Message Broker `0.6.1` or later, which calls the step. Repository PRs: [guild-service#19](https://github.com/vikanicologlo/guild-service/pull/19), [message-broker#6](https://github.com/MadalinaDev/message-broker/pull/6).
+
 ## Warehouse (section 5.1)
 
 The ETL service reads these columns. All of them exist and are kept stable, checked by running the ETL's queries against the migrated schemas.
