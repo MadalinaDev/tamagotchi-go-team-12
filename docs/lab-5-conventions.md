@@ -34,7 +34,7 @@ This page is the team contract: what changed, and what it means for every servic
 | `warehouse` | `postgres:16.14-alpine` | 5434 → 5432 | The data warehouse |
 | `etl-service` | `madalina060504/tamagotchi-etl-service:0.6.0` | 8091 | The ETL job and its API |
 
-The gateway, message broker, User Management, Map, Guild, Notification and Tamagotchi are `0.6.0`; Battle, Monster Raid and Package Registry are `0.6.1`. Every other image is unchanged (`0.5.0`).
+The gateway, Notification and Tamagotchi are `0.6.0`; User Management, Map, Guild, Battle, Monster Raid and Package Registry are `0.6.1`; the message broker is `0.6.4`. Every other image is unchanged (`0.5.0`).
 
 ## 3. The database cluster: replication and failover (grade 5)
 
@@ -228,11 +228,13 @@ A participant must:
   - `2xx`: done;
   - `4xx`: refused, so the broker compensates, or fails the saga after the pivot;
   - `5xx`, `408`, `425` or `429`: try again later.
+- **refuse a late step of a compensated saga.** A call the broker gave up on can still arrive after the compensation, for example from a replica that was paused and runs the calls it buffered once it resumes. User Management and Map record the sagas they compensated and answer a later `deactivate`, `hide` or `erase` of one with `409 SAGA_COMPENSATED` ([#101](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/101)).
 
 **How the broker retries:**
 - It retries with back-off (0.5, 1, 2, 4, then every 8 s).
 - A step still failing after 30 s (`SAGA_STEP_TIMEOUT_MS`) counts as refused.
 - Each attempt has 4.5 s.
+- A step whose call may have reached its participant without an answer (a timeout or a broken connection after sending, or a `5xx`) is **in doubt** (`in_doubt` in the saga). When the saga gives up on a compensatable step in doubt, it compensates that step too, and the saga is `compensated` only once the participant has acknowledged it. The pivot in doubt is never given up: it is asked again, with the same key, until User Management answers. A call that reached no replica (`NO_REPLICA`, an open breaker) puts nothing in doubt, so a stopped Map still lets the saga compensate ([#101](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/101)).
 
 ### 6.4 What the coordinator guarantees
 
@@ -247,7 +249,7 @@ The account is *semantically locked* from the first step:
 - User Management refuses logins and refreshes (`ACCOUNT_DISABLED`);
 - Map shows the user to nobody.
 
-Other users can still see the profile until the pivot, because the deletion may yet be compensated. After the pivot the profile is gone for everyone (`404`).
+Other users can still see the profile until the pivot, because the deletion may yet be compensated. After the pivot the profile is gone for everyone (`404`), and nobody can send the account a friend request or mark it as an enemy (`404 USER_NOT_FOUND`, [#92](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/92)).
 
 ## 7. Circuit breakers and failing dependencies (amends Lab 4, section 5)
 
