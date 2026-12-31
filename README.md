@@ -332,15 +332,15 @@ The tags [docker-compose.yml](docker-compose.yml) runs. All are on public regist
 | Service | Owner | Image | Source |
 | --- | --- | --- | --- |
 | API Gateway | Mădălina | [`madalina060504/tamagotchi-gateway-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-gateway-service) | [MadalinaDev/gateway-service](https://github.com/MadalinaDev/gateway-service) |
-| Message Broker | Mădălina | [`madalina060504/tamagotchi-message-broker:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-message-broker) | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) |
+| Message Broker | Mădălina | [`madalina060504/tamagotchi-message-broker:0.6.4`](https://hub.docker.com/r/madalina060504/tamagotchi-message-broker) | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) |
 | Service Discovery | Mădălina | [`madalina060504/tamagotchi-service-discovery:0.5.0`](https://hub.docker.com/r/madalina060504/tamagotchi-service-discovery) | [MadalinaDev/service-discovery](https://github.com/MadalinaDev/service-discovery) |
-| User Management | Mădălina | [`madalina060504/tamagotchi-user-management-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service) | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) |
-| Map | Mădălina | [`madalina060504/tamagotchi-map-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
+| User Management | Mădălina | [`madalina060504/tamagotchi-user-management-service:0.6.1`](https://hub.docker.com/r/madalina060504/tamagotchi-user-management-service) | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) |
+| Map | Mădălina | [`madalina060504/tamagotchi-map-service:0.6.1`](https://hub.docker.com/r/madalina060504/tamagotchi-map-service) | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) |
 | ETL service | Mădălina | [`madalina060504/tamagotchi-etl-service:0.6.0`](https://hub.docker.com/r/madalina060504/tamagotchi-etl-service) | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) |
 | Database nodes `pg-1..3` (Postgres + PostGIS + Patroni) | Mădălina | [`madalina060504/tamagotchi-postgres-ha:0.6.1`](https://hub.docker.com/r/madalina060504/tamagotchi-postgres-ha) | this repository, [db/ha](db/ha) |
 | Battle | Sava | [`ekkusuu/tamagotchi-battle-service:0.6.1`](https://hub.docker.com/r/ekkusuu/tamagotchi-battle-service) | [Ekkusuu/battle-service](https://github.com/Ekkusuu/battle-service) |
 | Tamagotchi | Sava | [`ekkusuu/tamagotchi-tamagotchi-service:0.6.0`](https://hub.docker.com/r/ekkusuu/tamagotchi-tamagotchi-service) | [Ekkusuu/tamagotchi-service](https://github.com/Ekkusuu/tamagotchi-service) |
-| Guild | Vica | [`nikvnln/tamagotchi-guild-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service) | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
+| Guild | Vica | [`nikvnln/tamagotchi-guild-service:0.6.1`](https://hub.docker.com/r/nikvnln/tamagotchi-guild-service) | [vikanicologlo/guild-service](https://github.com/vikanicologlo/guild-service) |
 | Notification | Vica | [`nikvnln/tamagotchi-notification-service:0.6.0`](https://hub.docker.com/r/nikvnln/tamagotchi-notification-service) | [vikanicologlo/notification-service](https://github.com/vikanicologlo/notification-service) |
 | Monster Raid | Sabina | [`sabinapopescu/tamagotchi-monster-raid-service:0.6.1`](https://hub.docker.com/r/sabinapopescu/tamagotchi-monster-raid-service) | [sabinapopescu/monster-raid-service](https://github.com/sabinapopescu/monster-raid-service) |
 | Package Registry | Sabina | [`sabinapopescu/tamagotchi-package-registry-service:0.6.1`](https://hub.docker.com/r/sabinapopescu/tamagotchi-package-registry-service) | [sabinapopescu/package-registry-service](https://github.com/sabinapopescu/package-registry-service) |
@@ -514,11 +514,11 @@ WalletResult = {operation: Operation, entries: WalletEntry[]}
 | `GET /api/v1/users/me` | User | None | `200 User` |
 | `PATCH /api/v1/users/me` | User | `{display_name: string}` | `200 User` |
 | `GET /api/v1/users/{user_id}` | User | None | `200 User`; public profile only |
-| `POST /api/v1/friendships` | User | `{recipient_id: Id}` | `201 Friendship` pending; no self/duplicate requests |
+| `POST /api/v1/friendships` | User | `{recipient_id: Id}` | `201 Friendship` pending; no self/duplicate requests; `404 USER_NOT_FOUND` for an unknown or erased recipient ([#92](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/92)) |
 | `PUT /api/v1/friendships/{friendship_id}/acceptance` | Recipient | `{}` | `200 Friendship` accepted |
 | `DELETE /api/v1/friendships/{friendship_id}` | Either party | None | `204`; decline, cancel or unfriend |
 | `GET /api/v1/friendships` | User | Pagination | `200 Page<Friendship>` involving caller |
-| `PUT /api/v1/enemies/{user_id}` | User | `{}` | `200 Relationships`; directional marker, no self marker |
+| `PUT /api/v1/enemies/{user_id}` | User | `{}` | `200 Relationships`; directional marker, no self marker; `404 USER_NOT_FOUND` for an unknown or erased user ([#92](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/92)) |
 | `DELETE /api/v1/enemies/{user_id}` | User | None | `204` |
 | `GET /api/v1/relationships` | User | None | `200 Relationships` for self |
 | `GET /api/v1/wallets` | User | None | `200 {wallets: Wallet[]}` for self |
@@ -912,7 +912,7 @@ Every 60 s the ETL service reads every service database from a replica, as the r
 
 ### Account-deletion saga
 
-`DELETE /api/v1/users/me` changes two databases, so it runs as a saga coordinated by the message broker instead of a two-phase commit. Steps: `deactivate-account` (User Management), `hide-from-map` (Map), `erase-account` (User Management, the pivot), `purge-map-data` (Map) and `leave-guilds` (Guild). A step refused before the pivot is compensated in reverse order; after it, the remaining steps are retried until they succeed ([protocol](docs/lab-5-conventions.md#6-distributed-transactions-the-account-deletion-saga-grades-8-and-9)). The sequence diagram is below the data formats.
+`DELETE /api/v1/users/me` changes two databases, so it runs as a saga coordinated by the message broker instead of a two-phase commit. Steps: `deactivate-account` (User Management), `hide-from-map` (Map), `erase-account` (User Management, the pivot), `purge-map-data` (Map) and `leave-guilds` (Guild). A step refused before the pivot is compensated in reverse order, and so is a step the broker gave up on although its call may have reached the participant (*in doubt*, [#101](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/101)); after the pivot, the remaining steps are retried until they succeed ([protocol](docs/lab-5-conventions.md#6-distributed-transactions-the-account-deletion-saga-grades-8-and-9)). The sequence diagram is below the data formats.
 
 ### Endpoints of the data layer
 
@@ -971,6 +971,7 @@ The data formats follow the table.
 | `steps[]` | five steps: `deactivate-account`, `hide-from-map`, `erase-account`, `purge-map-data`, `leave-guilds` |
 | `steps[].kind` | `compensatable`, `pivot` or `retriable` |
 | `steps[].status` | `pending`, `running`, `succeeded`, `failed`, `compensating` or `compensated` |
+| `steps[].in_doubt` | `true` when a call of the step may have reached its participant without an answer; the saga then compensates that step too before it is `compensated` ([#101](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/101)) |
 
 Request to the broker: `POST /v1/sagas` `{"type": "account-deletion"}` from the gateway, or `{"type": "account-deletion", "user_id": "<uuid>"}` from the operator. The answer also carries the headers `Location` and `X-Saga-Created`.
 </details>
@@ -1012,6 +1013,7 @@ Guild's answer (`leave-guilds`, no compensation):
 - `changed: false` means the step had already been applied.
 - Guild refuses with `403 SAGA_PARTICIPANT_ONLY`, `422 SUBJECT_MISMATCH` or `422 NO_COMPENSATION`.
 - Refusals are `404 USER_NOT_FOUND`, `409 ACCOUNT_DELETED` or `409 ACCOUNT_ACTIVE`, and `422 SUBJECT_MISMATCH`.
+- User Management and Map refuse a `deactivate`, `hide` or `erase` that arrives after its saga was compensated with `409 SAGA_COMPENSATED` ([#101](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/101)).
 </details>
 
 <details>

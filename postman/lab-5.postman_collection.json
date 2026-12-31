@@ -968,8 +968,8 @@
                   "pm.test('an account-deletion saga about this player', () => {",
                   "  pm.expect(saga.type).to.eql('account-deletion');",
                   "  pm.expect(saga.subject).to.eql(pm.collectionVariables.get('doomed_id'));",
-                  "  pm.expect(saga.steps.map((s) => s.name)).to.eql(['deactivate-account', 'hide-from-map', 'erase-account', 'purge-map-data']);",
-                  "  pm.expect(saga.steps.map((s) => s.kind)).to.eql(['compensatable', 'compensatable', 'pivot', 'retriable']);",
+                  "  pm.expect(saga.steps.map((s) => s.name)).to.eql(['deactivate-account', 'hide-from-map', 'erase-account', 'purge-map-data', 'leave-guilds']);",
+                  "  pm.expect(saga.steps.map((s) => s.kind)).to.eql(['compensatable', 'compensatable', 'pivot', 'retriable', 'retriable']);",
                   "});",
                   "pm.test('Location: /api/v1/sagas/{id}', () => pm.expect(pm.response.headers.get('Location')).to.eql(`/api/v1/sagas/${saga.saga_id}`));"
                 ]

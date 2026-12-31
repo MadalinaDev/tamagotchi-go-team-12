@@ -5,9 +5,9 @@ The team contract is [lab-5-conventions.md](lab-5-conventions.md). This page lis
 | Component | Repository | Version | Image |
 | --- | --- | --- | --- |
 | API Gateway | [MadalinaDev/gateway-service](https://github.com/MadalinaDev/gateway-service) | `0.6.0` | `madalina060504/tamagotchi-gateway-service:0.6.0` |
-| Message broker | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) | `0.6.0` | `madalina060504/tamagotchi-message-broker:0.6.0` |
-| User Management | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) | `0.6.0` | `madalina060504/tamagotchi-user-management-service:0.6.0` |
-| Map | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) | `0.6.0` | `madalina060504/tamagotchi-map-service:0.6.0` |
+| Message broker | [MadalinaDev/message-broker](https://github.com/MadalinaDev/message-broker) | `0.6.4` | `madalina060504/tamagotchi-message-broker:0.6.4` |
+| User Management | [MadalinaDev/user-management-service](https://github.com/MadalinaDev/user-management-service) | `0.6.1` | `madalina060504/tamagotchi-user-management-service:0.6.1` |
+| Map | [MadalinaDev/map-service](https://github.com/MadalinaDev/map-service) | `0.6.1` | `madalina060504/tamagotchi-map-service:0.6.1` |
 | ETL service (new) | [MadalinaDev/etl-service](https://github.com/MadalinaDev/etl-service) | `0.6.0` | `madalina060504/tamagotchi-etl-service:0.6.0` |
 | Database image (new) | this repository, [db/ha](../db/ha) | `0.6.0` | `madalina060504/tamagotchi-postgres-ha:0.6.0` |
 
@@ -160,6 +160,37 @@ The gateway's settings are `CACHE_NODES`, `CACHE_VNODES` (160), `CACHE_TIMEOUT_M
   - a hidden user's `PUT /api/v1/map/location` answers `409 ACCOUNT_BEING_DELETED`;
   - nearby detection, friends and enemies, and strangers all leave hidden users out.
 - **Migration** `20261125000000_hidden_users`. Database connection errors answer `503 DEPENDENCY_UNAVAILABLE`, as in User Management.
+
+## Fixes for issues #92 and #101 (Message broker `0.6.4`, User Management and Map `0.6.1`)
+
+**[#92](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/92): erased accounts as targets.**
+- `POST /api/v1/friendships` and `PUT /api/v1/enemies/{user_id}` answered `201` and `200` for an erased account.
+  - They now answer `404 USER_NOT_FOUND`, and `401 ACCOUNT_DISABLED` for an erased caller.
+  - Both lock the two accounts (`FOR SHARE`, in ID order) in the transaction that writes, so the erase step can't slip in between.
+  - An account still being deleted (`deactivated`) is accepted, as on `GET /api/v1/users/{id}`.
+- Migration `20261229000000_erased_account_relationships` deletes the friendships and enemy markers already written to erased accounts.
+
+**[#101](https://github.com/MadalinaDev/tamagotchi-go-team-12/issues/101): a user left hidden after a compensated deletion.**
+- **Cause:**
+  - with both Map replicas paused, the `hide` calls timed out;
+  - the broker marked the step failed and compensated the saga without `unhide`;
+  - the paused replicas ran the calls they had buffered once they resumed.
+- **Broker:**
+  - a step whose call may have reached its participant is *in doubt* (`steps[].in_doubt`). When the saga gives up on it, it is compensated too, and the saga is `compensated` only once the participant has acknowledged that;
+  - the pivot in doubt is asked again until User Management answers;
+  - calls that reached no replica (Map stopped) put nothing in doubt.
+- **User Management and Map:**
+  - every step locks the user;
+  - the compensation records its saga (`compensated_sagas`), and a later `deactivate`, `hide` or `erase` of that saga is refused with `409 SAGA_COMPENSATED`;
+  - each saga undoes only its own hide;
+  - migrations: User Management `20261229000001_compensated_sagas`, Map `20261229000000_compensated_sagas`.
+- **Verification:**
+  - with the issue's steps (both Map replicas paused during a deletion), the user stayed hidden in 1 of 3 runs on `0.6.0` and in 0 of 7 on the new versions;
+  - a late `hide`, `deactivate` and `erase` sent by hand got `409 SAGA_COMPENSATED`;
+  - with Map stopped, the saga still compensates without it.
+- **A hide that `0.6.0` left behind** is cleared by the user's next deletion if it is compensated, or by hand: `DELETE FROM hidden_users WHERE user_id = '<id>' AND purged_at IS NULL;` in `map_db`.
+
+PRs: [message-broker#10](https://github.com/MadalinaDev/message-broker/pull/10), [user-management-service#9](https://github.com/MadalinaDev/user-management-service/pull/9), [map-service#9](https://github.com/MadalinaDev/map-service/pull/9).
 
 ## ETL service `0.6.0` (grade 4)
 
